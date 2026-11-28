@@ -10,6 +10,8 @@ import { CAMERAS, calcPrice, calcDeliveryFee, PROMPTPAY_NUMBER, PROMPTPAY_NAME, 
 import { generatePromptPayPayload } from '@/lib/promptpay'
 import Button from './ui/Button'
 
+const IG_DM = 'https://ig.me/m/miwvie_shop'
+
 interface Props {
   bookingId: string
   form: BookingFormData
@@ -29,6 +31,7 @@ interface Props {
 export default function ReceiptCard({ bookingId, form, totalAmount, price: storedPrice, showActions = true, accessToken }: Props) {
   const [qrDataUrl, setQrDataUrl] = useState<string>('')
   const [linkCopied, setLinkCopied] = useState(false)
+  const [igMsgCopied, setIgMsgCopied] = useState(false)
   const receiptRef = useRef<HTMLDivElement>(null)
 
   const isProvincial = form.rentalArea === 'provincial'
@@ -70,8 +73,24 @@ export default function ReceiptCard({ bookingId, form, totalAmount, price: store
     setTimeout(() => setLinkCopied(false), 2500)
   }
 
+  // Instagram can't prefill a DM, so copy a message carrying the booking ID
+  // (and link) and open the shop's DM; the customer just pastes and sends.
+  // Start the copy and the open in the same tap — awaiting first would make
+  // Safari treat window.open as a blocked popup.
   function openIGDM() {
-    window.open('https://www.instagram.com/miwvie_shop/', '_blank')
+    copyIGMessage()
+    window.open(IG_DM, '_blank')
+  }
+
+  function copyIGMessage() {
+    const link = accessToken
+      ? `${window.location.origin}/booking/${encodeURIComponent(bookingId)}?t=${encodeURIComponent(accessToken)}`
+      : ''
+    const msg = [`ส่งสลิปใบจอง ${bookingId}`, link].filter(Boolean).join('\n')
+    navigator.clipboard?.writeText(msg).then(
+      () => { setIgMsgCopied(true); setTimeout(() => setIgMsgCopied(false), 6000) },
+      () => { /* clipboard blocked: the DM still opens, they type the ID */ },
+    )
   }
 
   return (
@@ -202,7 +221,16 @@ export default function ReceiptCard({ bookingId, form, totalAmount, price: store
         <div className="px-6 py-3 text-center">
           <p className="text-gray-500 text-xs">ส่งสลิปมาที่ IG หรือ LINE</p>
           <p className="text-pink text-sm font-semibold">
-            IG @miwvie_shop ·{' '}
+            <a
+              href={IG_DM}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={copyIGMessage}
+              className="underline underline-offset-2"
+            >
+              IG @miwvie_shop
+            </a>
+            {' · '}
             <a href={LINE_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">LINE ร้าน</a>
           </p>
           <p className="text-gray-400 text-[10px] mt-0.5">เพื่อยืนยันการจอง</p>
@@ -224,6 +252,11 @@ export default function ReceiptCard({ bookingId, form, totalAmount, price: store
           <ExternalLink size={16} />
           ส่งสลิปทาง IG @miwvie_shop
         </Button>
+        <p className="text-gray-400 text-[11px] text-center -mt-1.5">
+          {igMsgCopied
+            ? 'คัดลอกเลขใบจองแล้ว วางในแชท IG พร้อมแนบสลิป'
+            : `ระบบจะคัดลอกเลขใบจอง ${bookingId} ไว้ให้วางในแชท`}
+        </p>
         <a
           href={LINE_URL}
           target="_blank"
