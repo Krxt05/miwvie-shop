@@ -49,13 +49,16 @@ const MONTH_LABEL = new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok',
 function buildRows(bookings: Booking[], blocks: BlockedSlot[]): ModelRow[] {
   return CAMERAS.map((c) => {
     const items: (Item & { weight: number })[] = []
-    for (const b of bookings) {
-      if (b.cameraId !== c.id || b.bookingStatus === 'cancelled') continue
+    bookings.forEach((b, i) => {
+      if (b.cameraId !== c.id || b.bookingStatus === 'cancelled') return
       const w = bookingWindow(b)
-      if (!w) continue // unparseable dates: skip rather than break the tab
+      if (!w) return // unparseable dates: skip rather than break the tab
       const first = String(b.customerName || '').trim().split(/\s+/)[0] || b.bookingId
-      items.push({ key: b.bookingId, kind: 'booking', ...w, label: first, booking: b, weight: 1 })
-    }
+      // A row whose ID never got written (e.g. the sheet header was edited) must
+      // still get its own key, or tapping one bar selects every such bar.
+      const key = b.bookingId || `noid-${i}-${b.createdAt}`
+      items.push({ key, kind: 'booking', ...w, label: first, booking: b, weight: 1 })
+    })
     const closures: Item[] = []
     for (const bl of blocks) {
       if (bl.cameraId !== c.id && bl.cameraId !== 'ALL') continue
@@ -338,7 +341,7 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
                   {prov ? `ต่างจังหวัด · ถึงมือ ${dayLabel(b.pickupDatetime)} → คืน ${dayLabel(b.returnDatetime)}` : `${dayTimeLabel(b.pickupDatetime)} → ${dayTimeLabel(b.returnDatetime)}`}
                 </p>
                 <p className="text-xs text-gray-700">{STATUS_LABEL[b.bookingStatus]} · {baht(Number(b.totalAmount) || 0)}</p>
-                <button onClick={() => onOpenBooking(b.bookingId)} className="mt-1 min-h-11 px-4 rounded-xl bg-pink text-white text-sm font-medium inline-flex items-center gap-1.5">
+                <button onClick={() => onOpenBooking(b.bookingId)} disabled={!b.bookingId} className="mt-1 min-h-11 px-4 rounded-xl bg-pink text-white text-sm font-medium inline-flex items-center gap-1.5">
                   <ExternalLink size={15} /> เปิดใบจอง
                 </button>
               </div>
