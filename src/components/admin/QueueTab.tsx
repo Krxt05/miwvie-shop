@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CalendarPlus, Trash2 } from 'lucide-react'
 import { Booking, CameraId } from '@/types'
 import { CAMERAS } from '@/lib/cameras'
-import { blockDates, listBlockedSlots, deleteBlockedSlot, newRequestKey, BlockedSlot } from '@/lib/api'
+import { blockDates, listBlockedSlots, deleteBlockedSlot, newRequestKey, releaseQueue, BlockedSlot } from '@/lib/api'
 import { bangkokDay, dayTimeLabel, shiftDay } from '@/lib/admin'
 import { blockConflict, closureCatches } from '@/lib/availability'
 import { BlockMode, MODE_LABEL } from '@/lib/closures'
@@ -22,13 +22,14 @@ interface Props {
   blockedSlots: BlockedSlot[]
   setBlockedSlots: (slots: BlockedSlot[] | ((prev: BlockedSlot[]) => BlockedSlot[])) => void
   onOpenBooking: (bookingId: string) => void
+  onBookingSaved: (booking: Booking) => void
 }
 
 // Bangkok wall-clock hour right now (0-23), for form defaults
 const hourNow = () => new Date(Date.now() + 7 * 3600_000).getUTCHours()
 const at = (day: string, hour: string) => new Date(`${day}T${hour.padStart(2, '0')}:00:00+07:00`)
 
-export default function QueueTab({ pin, bookings, blockedSlots, setBlockedSlots, onOpenBooking }: Props) {
+export default function QueueTab({ pin, bookings, blockedSlots, setBlockedSlots, onOpenBooking, onBookingSaved }: Props) {
   const { toast, confirm } = useFeedback()
   const formRef = useRef<HTMLFormElement>(null)
   const [showForm, setShowForm] = useState(false)
@@ -163,6 +164,16 @@ export default function QueueTab({ pin, bookings, blockedSlots, setBlockedSlots,
         onOpenBooking={onOpenBooking}
         onBlockDay={(cameraId, day) => openForm({ camera: cameraId, startDate: day, startHour: '10', days: 1 })}
         onDeleteBlock={handleDelete}
+        onReleaseQueue={async (b, atIso) => {
+          try {
+            const res = await releaseQueue(b.bookingId, atIso, pin)
+            if (res.error || !res.booking) { toast(res.error || 'บันทึกไม่สำเร็จ', 'error'); return }
+            onBookingSaved(res.booking)
+            toast(atIso ? 'ปล่อยคิวแล้ว' : 'ยกเลิกการปล่อยคิวแล้ว')
+          } catch (err) {
+            toast(err instanceof Error ? err.message : 'บันทึกไม่สำเร็จ', 'error')
+          }
+        }}
       />
 
       <section className="glass rounded-xl p-4">

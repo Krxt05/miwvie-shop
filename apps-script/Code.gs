@@ -19,6 +19,8 @@ const BOOKING_HEADERS = [
   'paid_at', // when the admin pressed "ยืนยันรับเงิน" — the day money reached the account
   'picked_up_at', // when the admin pressed "ส่งกล้องแล้ว" — a record only; the return time stays as booked
   'line_user_id', // customer's LINE userId, set by linkLine after Vercel verified their LIFF login
+  'messages_sent',
+  'queue_released_at', // admin's "ปล่อยคิว": a returned unit counts as free from this moment
 ]
 
 // Provincial rentals ship both ways, so the physical unit is off the market for
@@ -371,7 +373,7 @@ function handleGet(p) {
 const DATA_WRITE_ACTIONS = {
   createBooking: 1, attachImages: 1, updateBookingStatus: 1, updateAdminNotes: 1,
   deleteBooking: 1, blockDates: 1, deleteBlockedSlot: 1, generateDiscountCode: 1,
-  linkLine: 1, addExpense: 1, deleteExpense: 1,
+  markMessageSent: 1, linkLine: 1, addExpense: 1, deleteExpense: 1, releaseQueue: 1,
 }
 
 function handlePost(body) {
@@ -416,7 +418,9 @@ function handlePostAction(body) {
     case 'updateBookingStatus':  return updateBookingStatus(body.bookingId, body.status, body.pin, body.expectedStatus)
     case 'getAdminVersion':      return getAdminVersion(body.pin)
     case 'updateAdminNotes':     return updateAdminNotes(body.bookingId, body.notes, body.pin)
+    case 'markMessageSent':    return markMessageSent(body.pin, body.bookingId, body.templateId, body.sent)
     case 'deleteBooking':        return deleteBooking(body.bookingId, body.pin)
+    case 'releaseQueue':         return releaseQueue(body.bookingId, body.at, body.pin)
     case 'blockDates':           return blockDates(body.cameraId, body.start, body.end, body.reason, body.pin, body.quantity, body.requestKey, body.mode)
     case 'listBlockedSlots':     return listBlockedSlots(body.pin)
     case 'deleteBlockedSlot':    return deleteBlockedSlot(body.id, body.pin)
@@ -457,6 +461,8 @@ function setupSheets() {
     s.setColumnWidth(6, 180)
     const sheet1 = ss.getSheetByName('Sheet1')
     if (sheet1) ss.deleteSheet(sheet1)
+  } else {
+    ensureColumns(ss.getSheetByName('bookings'), BOOKING_HEADERS)
   }
 
   if (!ss.getSheetByName('blocked_slots')) {
@@ -520,6 +526,12 @@ function readBookingSlotsAll(month) {
   const iStatus = h.indexOf('booking_status')
   const iArea = h.indexOf('rental_area')
   const iReturnedAt = h.indexOf('returned_at')
+  const iReleased = h.indexOf('queue_released_at')
+  // Without the ID column every row would be skipped and the shop would look
+  // empty, so createBooking would accept anything. Refuse instead.
+  if (iId < 0 || iCamera < 0 || iPickup < 0 || iReturn < 0 || iStatus < 0) {
+    throw new Error('หัวตาราง bookings ไม่ครบ (booking_id/camera_id/pickup/return/status) — ระบบหยุดรับจองไว้ก่อน')
+  }
 
   const [mYear, mMonth] = month ? month.split('-').map(Number) : [0, 0]
   const monthStart = mYear ? new Date(mYear, mMonth - 1, 1) : null
@@ -554,6 +566,16 @@ function readBookingSlotsAll(month) {
       // Tail: return time + the same buffer. Provincial rows that predate the
       // returned_at column fall back to this too.
       ret = new Date(new Date(row[iReturn]).getTime() + buffer)
+    }
+
+    // "ปล่อยคิว": the admin marked a returned unit free from a set moment
+    const releasedRaw = iReleased >= 0 && row[iStatus] === 'returned' ? row[iReleased] : ''
+    if (releasedRaw) {
+      const rel = new Date(releasedRaw)
+      if (!isNaN(rel.getTime()) && rel < ret) {
+        ret = rel
+        if (ret < pickup) pickup = ret
+      }
     }
 
     // A row whose dates don't parse would throw on toISOString() below and take
@@ -1758,9 +1780,54 @@ function blockDates(cameraId, start, end, reason, pin, requestedQuantity, reques
 function ensureColumns(sheet, headers) {
   const lastCol = sheet.getLastColumn()
   const existing = sheet.getRange(1, 1, 1, lastCol).getValues()[0]
+  // A typo over the first header once made this append a second, empty
+  // booking_id column, and every admin read then saw blank IDs. Stop instead.
+  if (headers[0] && existing[0] !== headers[0]) {
+    throw new Error('หัวตารางช่อง A1 ต้องเป็น "' + headers[0] + '" แต่ตอนนี้เป็น "' + existing[0] + '" — แก้ในชีทก่อน')
+  }
   const missing = headers.filter(function (h) { return existing.indexOf(h) === -1 })
   if (missing.length === 0) return
   sheet.getRange(1, lastCol + 1, 1, missing.length).setValues([missing])
+}
+
+// "ปล่อยคิว": a returned booking stops holding its unit from `at` (ISO string)
+// instead of its booked return time + charge gap. Empty `at` undoes it.
+function releaseQueue(bookingId, at, pin) {
+  const authErr = checkPin(pin)
+  if (authErr) return authErr
+  if (!bookingId) return { error: 'ไม่มีรหัสใบจอง' }
+
+  const sheet = getSpreadsheet().getSheetByName('bookings')
+  if (!sheet) return { error: 'Sheet not found' }
+  ensureColumns(sheet, BOOKING_HEADERS)
+
+  let when = ''
+  if (at) {
+    const d = new Date(at)
+    if (isNaN(d.getTime())) return { error: 'เวลาไม่ถูกต้อง' }
+    when = d.toISOString()
+  }
+
+  return withScriptLock_(function () {
+    const data = sheet.getDataRange().getValues()
+    const h = data[0]
+    const iId = h.indexOf('booking_id')
+    const iStatus = h.indexOf('booking_status')
+    const iPickup = h.indexOf('pickup_datetime')
+    const iReleased = h.indexOf('queue_released_at')
+    for (let i = 1; i < data.length; i++) {
+      if (String(data[i][iId]) !== String(bookingId)) continue
+      if (data[i][iStatus] !== 'returned') return { error: 'ปล่อยคิวได้เฉพาะใบที่กดรับคืนแล้ว' }
+      if (when && new Date(when) < new Date(data[i][iPickup])) return { error: 'เวลาปล่อยคิวต้องหลังเวลารับกล้อง' }
+      sheet.getRange(i + 1, iReleased + 1).setValue(when)
+      SpreadsheetApp.flush()
+      const saved = sheet.getRange(i + 1, 1, 1, h.length).getValues()[0]
+      const booking = {}
+      h.forEach(function (name, j) { if (name) booking[name] = saved[j] })
+      return { success: true, booking: booking }
+    }
+    return { error: 'Booking not found' }
+  })
 }
 
 function listBlockedSlots(pin) {
@@ -2146,4 +2213,268 @@ function fixPhonesApply() {
   const r = fixPhoneNumbers_(true)
   Logger.log('แก้แล้ว ' + r.changed.length + ' แถว\n' + r.changed.join('\n'))
   Logger.log('ข้าม ' + r.skipped.length + ' แถว\n' + r.skipped.join('\n'))
+}
+
+// ── Secretary ────────────────────────────────────────────────
+const SECRETARY_HOUR = 3600000
+const DELIVERY_LOCATION = 'หอพักเมธาเรสสิเดนท์ 3'
+const MESSAGE_IDS = ['docs', 'paid', 'ready', 'returnAddr', 'remind', 'overdue', 'review', 'pickupRemind']
+
+function secretaryDate_(value, format) {
+  const date = new Date(value)
+  return value && isFinite(date.getTime()) ? Utilities.formatDate(date, 'Asia/Bangkok', format) : ''
+}
+
+function messageHistory_(value) {
+  if (!value) return {}
+  try {
+    const history = JSON.parse(value)
+    if (history && typeof history === 'object' && !Array.isArray(history)) return history
+  } catch (e) { /* Keep unreadable history intact. */ }
+  return null
+}
+
+function secretaryBookings_() {
+  const sheet = getSpreadsheet().getSheetByName('bookings')
+  if (!sheet) throw new Error('Bookings sheet missing')
+  const data = sheet.getDataRange().getValues()
+  const col = {}
+  data[0].forEach(function (name, i) { col[name] = i })
+  return { rows: data.slice(1), col: col }
+}
+
+// Resolve the row again under the lock in case an admin deleted or moved it.
+function withMessageRow_(bookingId, fn) {
+  return withScriptLock_(function () {
+    const sheet = getSpreadsheet().getSheetByName('bookings')
+    if (!sheet || sheet.getLastRow() < 2) return { error: 'Booking not found' }
+    ensureColumns(sheet, BOOKING_HEADERS)
+    const header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0]
+    const col = {}
+    header.forEach(function (name, i) { col[name] = i })
+    const ids = sheet.getRange(2, col.booking_id + 1, sheet.getLastRow() - 1, 1).getValues()
+    const index = ids.findIndex(function (id) { return String(id[0]) === String(bookingId) })
+    if (index < 0) return { error: 'Booking not found' }
+    const row = sheet.getRange(index + 2, 1, 1, header.length).getValues()[0]
+    const history = messageHistory_(row[col.messages_sent])
+    if (!history) return { error: 'Invalid messages_sent' }
+    return fn(row, col, history, sheet.getRange(index + 2, col.messages_sent + 1))
+  })
+}
+
+function markMessageSent(pin, bookingId, templateId, sent) {
+  const authErr = checkPin(pin)
+  if (authErr) return authErr
+  if (!bookingId || MESSAGE_IDS.indexOf(templateId) < 0 || typeof sent !== 'boolean') {
+    return { error: 'Invalid message status' }
+  }
+  return withMessageRow_(bookingId, function (row, col, history, cell) {
+    if (sent) history[templateId] = { at: new Date().toISOString(), by: 'admin' }
+    else delete history[templateId]
+    cell.setValue(JSON.stringify(history))
+    SpreadsheetApp.flush()
+    return { success: true, messagesSent: history }
+  })
+}
+
+// Inclusive windows. The evening cutoff also applies to delayed hourly runs.
+function reminderKeys_(row, col, history, from, until, allKeys) {
+  const keys = []
+  const status = row[col.booking_status]
+  if (!history || (status !== 'confirmed' && status !== 'active')) return keys
+  const day = secretaryDate_(from, 'yyyy-MM-dd')
+  const open = Date.parse(day + 'T08:00:00+07:00')
+  const close = open + 14 * SECRETARY_HOUR - 1
+  function due(key, start, end) {
+    if (!Object.prototype.hasOwnProperty.call(history, key) &&
+        Math.max(start, open, from) <= Math.min(end, close, until)) keys.push(key)
+  }
+  const pickup = new Date(row[col.pickup_datetime]).getTime()
+  const ret = new Date(row[col.return_datetime]).getTime()
+  const provincial = row[col.rental_area] === 'provincial'
+  // allKeys: the owner's by-hand list ignores the LINE quota setting
+  const enabled = allKeys ? { pickupRemind: true, remind: true, overdue: true } : autoReminderKeys_()
+  // Before 10:00 the quiet hours swallow the run-up, so remind the evening before
+  function early(t) { return Number(secretaryDate_(t, 'H')) < 10 }
+  function ahead(key, t) {
+    if (early(t)) due(key, t - 14 * SECRETARY_HOUR, t - 10 * SECRETARY_HOUR)
+    else due(key, t - 3 * SECRETARY_HOUR, t - 1)
+  }
+  if (!provincial && enabled.pickupRemind && status === 'confirmed') ahead('pickupRemind', pickup)
+  if (status === 'active') {
+    if (provincial) {
+      if (enabled.remind && secretaryDate_(ret, 'yyyy-MM-dd') === day) {
+        due('remind', open, open + 4 * SECRETARY_HOUR - 1) // ship back before 12:00
+      }
+      // No automatic "overdue" for parcels: the return leg is still in transit
+      // for PROVINCIAL_SHIP_LEAD_DAYS, so the owner chases those by hand.
+    } else {
+      if (enabled.remind) ahead('remind', ret)
+      if (enabled.overdue) due('overdue', ret + SECRETARY_HOUR, ret + 12 * SECRETARY_HOUR)
+    }
+  }
+  return keys
+}
+
+// LINE's free plan has a small monthly push quota, so only these go out by
+// default. Script Property AUTO_REMINDERS (e.g. "remind,overdue,pickupRemind")
+// changes the set without a redeploy.
+function autoReminderKeys_() {
+  const raw = PropertiesService.getScriptProperties().getProperty('AUTO_REMINDERS') || 'remind,overdue'
+  const out = {}
+  raw.split(',').forEach(function (k) { if (k.trim()) out[k.trim()] = true })
+  return out
+}
+
+function reminderText_(row, col, key) {
+  const cam = row[col.camera_name] || row[col.camera_id]
+  const pickup = key === 'pickupRemind'
+  const provincial = row[col.rental_area] === 'provincial'
+  const when = secretaryDate_(row[pickup ? col.pickup_datetime : col.return_datetime], provincial ? 'dd/MM' : 'dd/MM HH:mm')
+  const token = row[col.access_token]
+  const link = LINE_BOT_BASE + '/booking/' + encodeURIComponent(row[col.booking_id]) +
+    (token ? '?t=' + encodeURIComponent(token) : '')
+  let text
+  if (pickup) {
+    text = 'ใกล้ถึงเวลารับ ' + cam + ' แล้วค่ะ 📷\nนัด ' + when + ' น. ' +
+      (row[col.pickup_type] === 'delivery' ? 'ร้านไปส่งที่ ' + (row[col.pickup_address] || 'จุดที่นัดไว้') : 'ที่' + DELIVERY_LOCATION)
+  } else {
+    text = key === 'overdue'
+      ? cam + ' เลยกำหนดคืน ' + when + ' แล้วค่ะ รบกวนแจ้งเวลาที่สะดวกคืนด้วยนะคะ 🙏'
+      : 'แจ้งเตือนคืนกล้อง ' + cam + ' ค่ะ ⏰\nกำหนดคืน ' + when + (provincial ? ' ก่อน 12:00 น.' : ' น.')
+    text += provincial ? '\nส่งพัสดุคืนแล้วรบกวนแจ้งเลขพัสดุในแชทนี้นะคะ 📦\nใบจอง ' + link
+      : '\n' + (row[col.return_type] === 'delivery'
+        ? 'ร้านไปรับที่ ' + (row[col.return_address] || row[col.pickup_address] || 'จุดที่นัดไว้') : 'นัดคืนที่' + DELIVERY_LOCATION)
+  }
+  return text + '\n— MIWVIE SHOP (ข้อความอัตโนมัติ)'
+}
+
+function customerReminders() {
+  const now = Date.now()
+  const data = secretaryBookings_()
+  const col = data.col
+  data.rows.forEach(function (row) {
+    const id = row[col.booking_id]
+    if (!id || !row[col.line_user_id] ||
+        !reminderKeys_(row, col, messageHistory_(row[col.messages_sent]), now, now).length) return
+    const result = withMessageRow_(id, function (fresh, columns, history, cell) {
+      const userId = fresh[columns.line_user_id]
+      const time = Date.now()
+      if (!userId) return
+      reminderKeys_(fresh, columns, history, time, time).forEach(function (key) {
+        if (!lineSendTo_(userId, [reminderText_(fresh, columns, key)]).ok) return
+        history[key] = { at: new Date().toISOString(), by: 'line-auto' }
+        cell.setValue(JSON.stringify(history))
+        SpreadsheetApp.flush()
+        bumpDataVersion_()
+      })
+    })
+    if (result && result.error) Logger.log('customerReminders ' + id + ': ' + result.error)
+  })
+}
+
+function previewSecretary() {
+  const now = Date.now()
+  const day = secretaryDate_(now, 'yyyy-MM-dd')
+  const yesterday = secretaryDate_(now - 24 * SECRETARY_HOUR, 'yyyy-MM-dd')
+  const end = Date.parse(day + 'T23:59:59.999+07:00')
+  const data = secretaryBookings_()
+  const col = data.col
+  const queue = [], overdue = [], manual = [], reminders = []
+  const labels = { pickupRemind: 'เตือนรับกล้อง', remind: 'เตือนคืน', overdue: 'เลยกำหนด' }
+  let pending = 0, pendingAmount = 0, income = 0, payments = 0, auto = 0
+  data.rows.forEach(function (row) {
+    const id = row[col.booking_id]
+    if (!id) return
+    const history = messageHistory_(row[col.messages_sent])
+    if (!history) Logger.log('Invalid messages_sent: ' + id)
+    Object.keys(history || {}).forEach(function (key) {
+      const mark = history[key]
+      if (mark && mark.by === 'line-auto' && secretaryDate_(mark.at, 'yyyy-MM-dd') === yesterday) auto++
+    })
+    const amount = Number(row[col.total_amount]) || 0
+    if (secretaryDate_(row[col.paid_at], 'yyyy-MM-dd') === yesterday) {
+      income += amount
+      payments++
+    }
+    const status = row[col.booking_status]
+    if (status === 'cancelled') return
+    if (status === 'pending') {
+      pending++
+      pendingAmount += amount
+    }
+    const item = buildQueueItem(row, col)
+    if (item) {
+      const who = item.cameraName + ' · ' + item.customerName
+      if (item.pickupDate === day) queue.push(item.pickupTime + ' ' + (item.pickupType === 'ship' ? 'ส่งพัสดุ ' : item.pickupType === 'delivery' ? 'ไปส่ง ' : 'นัดรับ ') + who)
+      if (item.returnDate === day) queue.push(item.returnTime + ' รับคืน ' + who)
+    }
+    const grace = row[col.rental_area] === 'provincial' ? PROVINCIAL_SHIP_LEAD_DAYS * 24 * SECRETARY_HOUR : 0
+    if (status === 'active' && new Date(row[col.return_datetime]).getTime() + grace < now) {
+      overdue.push(row[col.customer_name] + ' · ' + (row[col.camera_name] || row[col.camera_id]))
+    }
+    if (row[col.line_user_id]) {
+      reminderKeys_(row, col, history, now, now).forEach(function (key) {
+        reminders.push({ bookingId: id, key: key, text: reminderText_(row, col, key) })
+      })
+    } else {
+      const keys = reminderKeys_(row, col, history, now, end, true)
+      if (keys.length) manual.push(row[col.customer_name] + ' · IG ' + (row[col.customer_ig] || '—') +
+        ' · ช่องทาง ' + (row[col.contact_channel] || 'ไม่ระบุ') + ' · ' + keys.map(function (k) { return labels[k] }).join('/'))
+    }
+  })
+  let brief = 'วันนี้ว่าง ไม่มีคิว ☕'
+  if (queue.length || overdue.length || manual.length || pending || payments || auto) {
+    const sections = ['📅 วันนี้ ' + day, '💳 รอยืนยันเงิน ' + pending + ' ใบ · ' + pendingAmount.toLocaleString('en-US') + ' บาท',
+      '💰 เงินเข้าเมื่อวาน ' + income.toLocaleString('en-US') + ' บาท', '🤖 เตือนอัตโนมัติเมื่อวาน ' + auto + ' ข้อความ']
+    function addList(title, lines) {
+      if (!lines.length) return
+      sections.push(title + ' (' + lines.length + ')')
+      let length = 0
+      for (let i = 0; i < lines.length; i++) {
+        length += lines[i].length + 1
+        if (length > 1500) { sections.push('… อีก ' + (lines.length - i) + ' รายการ ดูในหน้าแอดมิน'); break }
+        sections.push(lines[i].trim())
+      }
+    }
+    addList('📷 ส่งและรับคืน', queue.sort())
+    addList('⚠️ เลยกำหนดคืน', overdue)
+    addList('📝 ต้องส่งเองวันนี้', manual)
+    sections.push(LINE_BOT_BASE + '/admin')
+    brief = sections.join('\n')
+  }
+  return { morningBrief: brief, reminders: reminders }
+}
+
+function morningBrief() {
+  const result = linePush(getAdminPin(), previewSecretary().morningBrief)
+  if (!result.ok) throw new Error(result.error || 'LINE push failed: ' + result.code)
+  return result
+}
+
+function setupSecretary() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    const handler = t.getHandlerFunction()
+    if (handler === 'customerReminders' || handler === 'morningBrief') ScriptApp.deleteTrigger(t)
+  })
+  ScriptApp.newTrigger('customerReminders').timeBased().everyHours(1).create()
+  ScriptApp.newTrigger('morningBrief').timeBased().everyDays(1).atHour(8).inTimezone('Asia/Bangkok').create()
+  return 'ok'
+}
+
+// Morning brief only (admin chat) — customer reminders stay off until the
+// owner has seen them; turn those on later with setupSecretary().
+function setupMorningBrief() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'morningBrief') ScriptApp.deleteTrigger(t)
+  })
+  ScriptApp.newTrigger('morningBrief').timeBased().everyDays(1).atHour(8).inTimezone('Asia/Bangkok').create()
+  return 'ok — morningBrief 08:00'
+}
+
+// Run from the editor: prints what the secretary would send now (sends nothing)
+function logPreviewSecretary() {
+  const p = previewSecretary()
+  Logger.log('--- morningBrief ---\n' + p.morningBrief)
+  Logger.log('--- reminders due now (LINE-linked) ---\n' + JSON.stringify(p.reminders.map(function (r) { return r.bookingId + ' ' + r.key }), null, 1))
 }

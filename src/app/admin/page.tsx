@@ -403,6 +403,7 @@ function AdminApp() {
             blockedSlots={blockedSlots}
             setBlockedSlots={setBlockedSlots}
             onOpenBooking={openBooking}
+            onBookingSaved={replaceRow}
           />
         )}
         {tab === 'revenue' && (

@@ -34,6 +34,7 @@ const POST_ACTIONS = new Set([
   'blockDates',
   'listBlockedSlots',
   'deleteBlockedSlot',
+  'releaseQueue',
   'generateDiscountCode',
   'listDiscountCodes',
   'listExpenses',

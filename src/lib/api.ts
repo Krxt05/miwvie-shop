@@ -39,6 +39,7 @@ function mapBooking(r: Record<string, any>): Booking {
     returnedAt:     r.returned_at ? String(r.returned_at) : undefined,
     paidAt:         r.paid_at ? String(r.paid_at) : undefined,
     pickedUpAt:     r.picked_up_at ? String(r.picked_up_at) : undefined,
+    queueReleasedAt: r.queue_released_at ? String(r.queue_released_at) : undefined,
     accessToken:    r.access_token ? String(r.access_token) : undefined,
   }
 }
@@ -347,6 +348,17 @@ export async function updateBookingStatus(
     error: data.error === 'STALE' ? data.message : data.error,
     booking: data.booking ? mapBooking(data.booking) : undefined,
   }
+}
+
+// "ปล่อยคิว" on a returned booking: its unit counts as free from `at` (ISO).
+// An empty `at` undoes it.
+export async function releaseQueue(
+  bookingId: string,
+  at: string,
+  pin: string,
+): Promise<{ error?: string; booking?: Booking }> {
+  const data = await post({ action: 'releaseQueue', bookingId, at, pin })
+  return { error: data.error, booking: data.booking ? mapBooking(data.booking) : undefined }
 }
 
 export async function updateAdminNotes(

@@ -20,6 +20,16 @@ interface Span { start: number; end: number; weight: number }
 export interface BookingWindow { start: number; end: number; coreStart: number; coreEnd: number }
 
 export function bookingWindow(b: Booking): BookingWindow | null {
+  const w = rawWindow(b)
+  if (!w) return null
+  // "ปล่อยคิว": the admin marked the returned unit free from a set moment
+  const rel = b.bookingStatus === 'returned' && b.queueReleasedAt ? new Date(b.queueReleasedAt).getTime() : NaN
+  if (isNaN(rel) || rel >= w.end) return w
+  const start = Math.min(w.start, rel)
+  return { start, end: rel, coreStart: Math.min(w.coreStart, rel), coreEnd: Math.max(start, Math.min(w.coreEnd, rel)) }
+}
+
+function rawWindow(b: Booking): BookingWindow | null {
   const pickup = new Date(String(b.pickupDatetime)).getTime()
   const ret = new Date(String(b.returnDatetime)).getTime()
   if (isNaN(pickup) || isNaN(ret)) return null

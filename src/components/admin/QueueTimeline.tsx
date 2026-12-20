@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ChevronLeft, ChevronRight, ExternalLink, Plus, Trash2, X } from 'lucide-react'
+import { AlertTriangle, ChevronLeft, ChevronRight, ExternalLink, Plus, Trash2, Unlock, X } from 'lucide-react'
 import { Booking, CameraId } from '@/types'
 import { BlockedSlot } from '@/lib/api'
 import { CAMERAS } from '@/lib/cameras'
@@ -101,9 +101,11 @@ interface Props {
   onOpenBooking: (bookingId: string) => void
   onBlockDay: (cameraId: CameraId, day: string) => void
   onDeleteBlock: (block: BlockedSlot) => void
+  // "ปล่อยคิว" for a returned booking; '' undoes it. Resolves once saved.
+  onReleaseQueue: (booking: Booking, atIso: string) => Promise<void>
 }
 
-export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlockDay, onDeleteBlock }: Props) {
+export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlockDay, onDeleteBlock, onReleaseQueue }: Props) {
   const today = bangkokDay(Date.now())
   const [mode, setMode] = useState<'14' | 'month'>('14')
   const [anchor, setAnchor] = useState(today) // first day (14-day view) or any day of the month
@@ -344,6 +346,9 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
                 <button onClick={() => onOpenBooking(b.bookingId)} disabled={!b.bookingId} className="mt-1 min-h-11 px-4 rounded-xl bg-pink text-white text-sm font-medium inline-flex items-center gap-1.5">
                   <ExternalLink size={15} /> เปิดใบจอง
                 </button>
+                {b.bookingStatus === 'returned' && b.bookingId && (
+                  <ReleaseQueue key={b.bookingId} booking={b} onRelease={onReleaseQueue} />
+                )}
               </div>
             )
           })()}
@@ -454,5 +459,61 @@ function Bar({ p, left, width, coreLeft, coreWidth, over, selected, onSelect }: 
         </span>
       )}
     </button>
+  )
+}
+
+// Bangkok wall clock <-> the value a datetime-local input holds
+const toInput = (t: number) => new Date(t + 7 * 3600_000).toISOString().slice(0, 16)
+const fromInput = (v: string) => new Date(`${v}:00+07:00`).toISOString()
+
+// "ปล่อยคิว": a returned camera stops holding its slot from the chosen moment,
+// instead of the booked return time + charge gap. Separate from "รับคืนแล้ว".
+function ReleaseQueue({ booking: b, onRelease }: { booking: Booking; onRelease: (b: Booking, atIso: string) => Promise<void> }) {
+  const [value, setValue] = useState(() => toInput(Date.now()))
+  const [busy, setBusy] = useState(false)
+  const released = b.queueReleasedAt ? new Date(b.queueReleasedAt).getTime() : NaN
+  const minValue = toInput(new Date(String(b.pickupDatetime)).getTime())
+
+  const run = async (atIso: string) => {
+    setBusy(true)
+    try { await onRelease(b, atIso) } finally { setBusy(false) }
+  }
+
+  if (!isNaN(released)) {
+    return (
+      <div className="mt-2 pt-2 border-t border-pink-900/10 space-y-1.5">
+        <p className="text-xs text-emerald-700 font-medium">ปล่อยคิวแล้ว · ว่างตั้งแต่ {dayTimeLabel(new Date(released).toISOString())}</p>
+        <button
+          onClick={() => run('')}
+          disabled={busy}
+          className="min-h-11 px-4 rounded-xl ring-1 ring-pink-900/15 bg-white text-sm text-ink disabled:opacity-50"
+        >
+          ยกเลิกการปล่อยคิว
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="mt-2 pt-2 border-t border-pink-900/10 space-y-1.5">
+      <p className="text-xs text-gray-700">กล้องคืนแล้ว — ปล่อยคิวให้ว่างก่อนเวลาคืนตามนัด</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="datetime-local"
+          value={value}
+          min={minValue}
+          onChange={(e) => setValue(e.target.value)}
+          className="min-h-11 px-3 rounded-xl ring-1 ring-pink-900/15 bg-white text-sm tabular-nums"
+          aria-label="ว่างตั้งแต่"
+        />
+        <button
+          onClick={() => value && run(fromInput(value))}
+          disabled={busy || !value}
+          className="min-h-11 px-4 rounded-xl bg-emerald-600 text-white text-sm font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+        >
+          <Unlock size={15} /> {busy ? 'กำลังบันทึก…' : 'ปล่อยคิว'}
+        </button>
+      </div>
+    </div>
   )
 }
