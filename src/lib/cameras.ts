@@ -153,6 +153,20 @@ export function isDeliveryTime(dt: Date): boolean {
   return h >= DELIVERY_FIRST_HOUR && h < DELIVERY_LAST_HOUR
 }
 
+// Days the shop makes no local drop-offs or collections (Bangkok time, end is
+// exclusive). Self pickup/return and provincial parcels carry on as usual.
+// Must match DELIVERY_PAUSE_START/DELIVERY_PAUSE_END in apps-script/Code.gs.
+export const DELIVERY_PAUSE = {
+  start: Date.parse('2026-12-29T00:00:00+07:00'),
+  end: Date.parse('2027-01-05T00:00:00+07:00'),
+  label: '29 ธ.ค. – 4 ม.ค.',
+}
+
+export function isDeliveryPaused(dt: Date): boolean {
+  const t = dt.getTime()
+  return t >= DELIVERY_PAUSE.start && t < DELIVERY_PAUSE.end
+}
+
 // What comes in the bag with every rental
 export const INCLUDED_ACCESSORIES = [
   'แบตเตอรี่ 2 ก้อน',

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import dynamic from 'next/dynamic'
+import DeliveryPauseNotice from '@/components/DeliveryPauseNotice'
 import {
   Instagram,
   ArrowRight,
@@ -447,6 +448,7 @@ export default function Home() {
       {/* ───────── Pickup options ───────── */}
       <section id="pickup" className={`px-4 sm:px-6 pb-12 sm:pb-24 max-w-6xl mx-auto ${SCROLL_MT}`}>
         <SectionHead eyebrow="Pickup & Delivery" title="รับกล้องได้ 3 แบบ" />
+        <DeliveryPauseNotice className="mb-4" />
         <ul className="bg-white rounded-2xl ring-1 ring-pink-900/[0.07] divide-y divide-ink/[0.06] md:grid md:grid-cols-3 md:divide-y-0 md:divide-x">
           {PICKUP.map((o, i) => {
             const Icon = o.icon

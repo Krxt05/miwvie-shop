@@ -84,6 +84,17 @@ function isDeliveryTimeServer(d) {
   if (h === DELIVERY_LAST_HOUR) return m === 0
   return h >= DELIVERY_FIRST_HOUR && h < DELIVERY_LAST_HOUR
 }
+
+// Days with no local drop-offs or collections (end is exclusive). Must match
+// DELIVERY_PAUSE in src/lib/cameras.ts.
+const DELIVERY_PAUSE_START = Date.parse('2026-12-29T00:00:00+07:00')
+const DELIVERY_PAUSE_END = Date.parse('2027-01-05T00:00:00+07:00')
+const DELIVERY_PAUSE_LABEL = '29 ธ.ค. – 4 ม.ค.'
+
+function isDeliveryPausedServer(d) {
+  return d.getTime() >= DELIVERY_PAUSE_START && d.getTime() < DELIVERY_PAUSE_END
+}
+
 const REVIEW_DISCOUNT_RATE = 0.1
 
 // Input ceilings. A booking longer than two months or an image bigger than this
@@ -256,6 +267,10 @@ function validateBookingInput(data) {
       }
       if (data.returnType === 'delivery' && !isDeliveryTimeServer(ret)) {
         errors.push('ให้ร้านรับคืนได้เฉพาะ ' + hours)
+      }
+      if ((data.pickupType === 'delivery' && isDeliveryPausedServer(pickup)) ||
+          (data.returnType === 'delivery' && isDeliveryPausedServer(ret))) {
+        errors.push('งดบริการส่ง-รับถึงที่ วันที่ ' + DELIVERY_PAUSE_LABEL + ' กรุณาเลือกรับ-คืนเองที่ร้าน')
       }
     }
   }

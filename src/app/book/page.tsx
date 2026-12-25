@@ -9,7 +9,7 @@ import { ChevronLeft, ChevronRight, Upload, X, Tag, Check as CheckIcon, Loader, 
 import {
   CAMERAS, PRICE_TABLES, calcPrice, calcDeliveryFee, hasCapacityConflict, BATTERY_CHARGE_BUFFER_MS, EXTRA_DAY_RATE,
   PROVINCIAL_SHIPPING_FEE, MIN_PROVINCIAL_DURATION_HOURS, PROVINCIAL_SHIP_LEAD_DAYS,
-  isDeliveryTime, DELIVERY_HOURS_LABEL, SHOP_MAP_URL, LOCAL_DELIVERY_FEE,
+  isDeliveryTime, isDeliveryPaused, DELIVERY_PAUSE, DELIVERY_HOURS_LABEL, SHOP_MAP_URL, LOCAL_DELIVERY_FEE,
 } from '@/lib/cameras'
 import { getCameraQueue, createBooking, attachImages, validateDiscountCode, queueFromDate } from '@/lib/api'
 import HourlyTimeline from '@/components/HourlyTimeline'
@@ -21,6 +21,7 @@ import Button from '@/components/ui/Button'
 import { rememberBooking, bookingPath } from '@/lib/myBookings'
 import { useLiffProfile, linkBookingToLine, inLineContext, addFriendUrl, type LinkResult } from '@/lib/liff'
 import { Closure, handoverError } from '@/lib/closures'
+import DeliveryPauseNotice from '@/components/DeliveryPauseNotice'
 import { BookedSlot, ClosedSlot, BookingFormData, CameraId, ContactChannel, DeliveryType, RentalArea } from '@/types'
 
 const DURATION_OPTIONS = [
@@ -186,8 +187,10 @@ function BookPage() {
 
   const camera = cameraId ? CAMERAS.find((c) => c.id === cameraId) : null
   const isProvincial = rentalArea === 'provincial'
-  const pickupDeliveryOk = !pickupDatetime || isDeliveryTime(pickupDatetime)
-  const returnDeliveryOk = !returnDatetime || isDeliveryTime(returnDatetime)
+  const pickupPaused = !!pickupDatetime && isDeliveryPaused(pickupDatetime)
+  const returnPaused = !!returnDatetime && isDeliveryPaused(returnDatetime)
+  const pickupDeliveryOk = !pickupDatetime || (isDeliveryTime(pickupDatetime) && !pickupPaused)
+  const returnDeliveryOk = !returnDatetime || (isDeliveryTime(returnDatetime) && !returnPaused)
 
   // Going back and moving the time out of delivery hours drops a delivery that
   // was already chosen, rather than leaving an option the shop can't fulfil.
@@ -425,9 +428,9 @@ function BookPage() {
       else if (selectionClosed) errs.pickup = selectionClosed
     }
     if (step === STEP_ADDRESS && !isProvincial) {
-      if (pickupType === 'delivery' && !pickupDeliveryOk) errs.pickupAddr = `Delivery ได้เฉพาะ ${DELIVERY_HOURS_LABEL} น.`
+      if (pickupType === 'delivery' && !pickupDeliveryOk) errs.pickupAddr = pickupPaused ? `งดบริการ Delivery วันที่ ${DELIVERY_PAUSE.label}` : `Delivery ได้เฉพาะ ${DELIVERY_HOURS_LABEL} น.`
       else if (pickupType === 'delivery' && !pickupAddress) errs.pickupAddr = 'กรุณาระบุที่อยู่รับ'
-      if (returnType === 'delivery' && !returnDeliveryOk) errs.returnAddr = `ให้ร้านรับได้เฉพาะ ${DELIVERY_HOURS_LABEL} น.`
+      if (returnType === 'delivery' && !returnDeliveryOk) errs.returnAddr = returnPaused ? `งดบริการรับคืนถึงที่ วันที่ ${DELIVERY_PAUSE.label}` : `ให้ร้านรับได้เฉพาะ ${DELIVERY_HOURS_LABEL} น.`
       else if (returnType === 'delivery' && !effectiveReturnAddress) errs.returnAddr = 'กรุณาระบุที่อยู่คืน'
     }
     if (step === STEP_INFO) {
@@ -705,6 +708,7 @@ function BookPage() {
               <div>
                 <h1 className="text-2xl font-bold mb-2">เลือกพื้นที่เช่า</h1>
                 <p className="text-gray-400 text-sm mb-6">เลือกก่อนว่าอยู่ในพื้นที่ มมส. หรือให้จัดส่งไปต่างจังหวัด</p>
+                <DeliveryPauseNotice className="mb-4" />
                 <div className="space-y-3">
                   <OptionCard
                     selected={rentalArea === 'local'}
@@ -1041,6 +1045,7 @@ function BookPage() {
                     sub={
                       pickupDeliveryOk
                         ? `เฉพาะมมส ม.ใหม่ · ${DELIVERY_HOURS_LABEL} น.`
+                        : pickupPaused ? `งดบริการวันที่ ${DELIVERY_PAUSE.label}`
                         : `ไม่มี Delivery เวลา ${pickupDatetime && format(pickupDatetime, 'HH:mm')} น. (ส่งได้ ${DELIVERY_HOURS_LABEL} น.)`
                     }
                     disabled={!pickupDeliveryOk}
@@ -1070,6 +1075,7 @@ function BookPage() {
                     sub={
                       returnDeliveryOk
                         ? `เฉพาะมมส. ม.ใหม่ · ${DELIVERY_HOURS_LABEL} น.`
+                        : returnPaused ? `งดบริการวันที่ ${DELIVERY_PAUSE.label}`
                         : `ร้านไม่รับคืนเวลา ${returnDatetime && format(returnDatetime, 'HH:mm')} น. (รับได้ ${DELIVERY_HOURS_LABEL} น.)`
                     }
                     disabled={!returnDeliveryOk}
