@@ -6,7 +6,7 @@
 //   The provincial shipping fee (50฿) is paid on to the courier, so it is cash
 //   that passes through, not income.
 import { Booking, CameraId } from '@/types'
-import type { BlockedSlot, Expense, ExpenseCategory } from '@/lib/api'
+import type { BlockedSlot, Expense, ExpenseCategory, Income } from '@/lib/api'
 import { BATTERY_CHARGE_BUFFER_MS, CAMERAS, MARKET_VALUES, PROVINCIAL_SHIP_LEAD_DAYS } from '@/lib/cameras'
 import { bangkokDay, bangkokMonth, customerKey, isPaid } from '@/lib/admin'
 
@@ -457,12 +457,18 @@ export const EXPENSE_LABEL: Record<ExpenseCategory, string> = {
 // many months, so it's kept out of monthly profit and measured by ROI instead.
 export const isCapital = (e: Expense) => e.category === 'camera'
 
-const expenseInPeriod = (e: Expense, p: Period) =>
+const expenseInPeriod = (e: { date: string }, p: Period) =>
   p.kind === 'month' ? e.date.slice(0, 7) === p.key : e.date.slice(0, 4) === p.key
 
-export function profit(bookings: Booking[], expenses: Expense[], p: Period) {
+export const otherIncome = (income: Income[], p: Period) =>
+  income.filter((e) => expenseInPeriod(e, p)).sort((a, b) => (a.date < b.date ? 1 : -1))
+
+export function profit(bookings: Booking[], expenses: Expense[], p: Period, extra: Income[] = []) {
   const m = money(bookings.filter((b) => isPaid(b) && inPeriod(b.pickupDatetime, p)))
-  const income = m.net + m.localFees
+  const rental = m.net + m.localFees
+  const otherItems = otherIncome(extra, p)
+  const other = otherItems.reduce((s, e) => s + e.amount, 0)
+  const income = rental + other
   const here = expenses.filter((e) => expenseInPeriod(e, p))
   const byCat = new Map<ExpenseCategory, number>()
   let opex = 0
@@ -474,6 +480,9 @@ export function profit(bookings: Booking[], expenses: Expense[], p: Period) {
   }
   const operating = income - opex
   return {
+    rental,
+    other,
+    otherItems,
     income,
     opex,
     capex,

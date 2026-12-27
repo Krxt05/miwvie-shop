@@ -41,6 +41,7 @@ const BLOCKED_HEADERS = ['id', 'camera_id', 'start_datetime', 'end_datetime', 'r
 const BLOCK_MODES = { hold: 1, closed: 1, nopickup: 1 }
 const EXPENSE_HEADERS = ['id', 'date', 'category', 'amount', 'camera_id', 'note', 'created_at', 'request_key']
 const EXPENSE_CATEGORIES = { camera: 1, gear: 1, repair: 1, travel: 1, marketing: 1, other: 1 }
+const INCOME_HEADERS = ['id', 'date', 'amount', 'note', 'created_at', 'request_key']
 const DISCOUNT_HEADERS = ['code', 'source_booking_id', 'created_at', 'used_by_booking_id', 'used_at', 'status']
 
 const CAMERA_NAMES = {
@@ -389,6 +390,7 @@ const DATA_WRITE_ACTIONS = {
   createBooking: 1, attachImages: 1, updateBookingStatus: 1, updateAdminNotes: 1,
   deleteBooking: 1, blockDates: 1, deleteBlockedSlot: 1, generateDiscountCode: 1,
   markMessageSent: 1, linkLine: 1, addExpense: 1, deleteExpense: 1, releaseQueue: 1,
+  addIncome: 1, deleteIncome: 1,
 }
 
 function handlePost(body) {
@@ -444,6 +446,9 @@ function handlePostAction(body) {
     case 'listExpenses':         return listExpenses(body.pin)
     case 'addExpense':           return addExpense(body)
     case 'deleteExpense':        return deleteExpense(body.id, body.pin)
+    case 'listIncome':           return listIncome(body.pin)
+    case 'addIncome':            return addIncome(body)
+    case 'deleteIncome':         return deleteIncome(body.id, body.pin)
     case 'getDayQueue':          return getDayQueue(body.pin, body.date)
     case 'getUpcomingQueue':     return getUpcomingQueue(body.pin)
     case 'lineReply':            return lineReply(body.pin, body.replyToken, body.text, body.texts)
@@ -1954,6 +1959,81 @@ function deleteExpense(id, pin) {
   const authErr = checkPin(pin)
   if (authErr) return authErr
   const sheet = getSpreadsheet().getSheetByName('expenses')
+  if (!sheet) return { error: 'Not found' }
+  return withScriptLock_(function () {
+    const data = sheet.getDataRange().getValues()
+    for (let i = 1; i < data.length; i++) {
+      if (String(data[i][0]) === String(id)) {
+        sheet.deleteRow(i + 1)
+        return { success: true }
+      }
+    }
+    return { error: 'Not found' }
+  })
+}
+
+// ── Other income (money that isn't a camera booking, e.g. a battery rental) ──
+// Its own sheet, not a negative expense, so older clients never miscount it.
+
+function listIncome(pin) {
+  const authErr = checkPin(pin)
+  if (authErr) return authErr
+  const sheet = getSpreadsheet().getSheetByName('income')
+  if (!sheet || sheet.getLastRow() < 2) return { income: [] }
+  const data = sheet.getDataRange().getValues()
+  const headers = data[0]
+  const out = []
+  for (let i = 1; i < data.length; i++) {
+    if (!data[i][0]) continue
+    const r = {}
+    headers.forEach(function (h, j) {
+      const v = data[i][j]
+      r[h] = v instanceof Date ? Utilities.formatDate(v, 'Asia/Bangkok', h === 'date' ? 'yyyy-MM-dd' : "yyyy-MM-dd'T'HH:mm:ssXXX") : v
+    })
+    out.push(r)
+  }
+  return { income: out }
+}
+
+function addIncome(body) {
+  const authErr = checkPin(body.pin)
+  if (authErr) return authErr
+  const date = String(body.date || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: 'วันที่ไม่ถูกต้อง' }
+  const amount = Math.round(Number(body.amount) * 100) / 100
+  if (!(amount > 0) || amount > 1000000) return { error: 'จำนวนเงินไม่ถูกต้อง' }
+  const note = String(body.note || '').trim().slice(0, 200)
+  if (!note) return { error: 'ใส่รายละเอียดรายรับ' }
+  const requestKey = String(body.requestKey || '').slice(0, 64)
+
+  return withScriptLock_(function () {
+    const ss = getSpreadsheet()
+    let sheet = ss.getSheetByName('income')
+    if (!sheet) {
+      sheet = ss.insertSheet('income')
+      sheet.getRange(1, 1, 1, INCOME_HEADERS.length).setValues([INCOME_HEADERS])
+        .setBackground('#6E1F31').setFontColor('#ffffff').setFontWeight('bold')
+      sheet.setFrozenRows(1)
+    }
+    if (requestKey && sheet.getLastRow() >= 2) {
+      const data = sheet.getDataRange().getValues()
+      const iKey = data[0].indexOf('request_key')
+      for (let i = 1; i < data.length; i++) {
+        if (String(data[i][iKey]) === requestKey) return { success: true, id: String(data[i][0]) }
+      }
+    }
+    const id = 'IN' + Date.now().toString(36).toUpperCase() + Math.floor(Math.random() * 1296).toString(36).toUpperCase()
+    // Text date, and a leading apostrophe on the note so "=..." stays text
+    const row = { id: id, date: "'" + date, amount: amount, note: "'" + note, created_at: new Date().toISOString(), request_key: requestKey }
+    sheet.appendRow(INCOME_HEADERS.map(function (h) { return row[h] }))
+    return { success: true, id: id }
+  })
+}
+
+function deleteIncome(id, pin) {
+  const authErr = checkPin(pin)
+  if (authErr) return authErr
+  const sheet = getSpreadsheet().getSheetByName('income')
   if (!sheet) return { error: 'Not found' }
   return withScriptLock_(function () {
     const data = sheet.getDataRange().getValues()

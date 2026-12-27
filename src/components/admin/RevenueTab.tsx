@@ -6,10 +6,10 @@ import { BlockedSlot } from '@/lib/api'
 import { bangkokMonth, isPaid } from '@/lib/admin'
 import {
   Period, baht, bookedAhead, cameraRows, cashByDay, cashIn, comparison, inPeriod, insights, money, monthShort,
-  pace, periodLabel, rentalMix, revenueCsv, shiftMonth, shiftPeriod, sumNet,
+  otherIncome, pace, periodLabel, rentalMix, revenueCsv, shiftMonth, shiftPeriod, sumNet,
 } from '@/lib/revenue'
 import { dayLabel, weekdayLabel } from '@/lib/admin'
-import { DailyChart, ProfitCard, RoiCard, useExpenses } from '@/components/admin/MoneyCards'
+import { DailyChart, ProfitCard, RoiCard, useExpenses, useIncome } from '@/components/admin/MoneyCards'
 
 // Utilisation hints (CFO rule of thumb): busy most of the time → a second unit
 // would pay; idle most of the time → price or keep it under review.
@@ -27,6 +27,7 @@ interface Props {
 
 export default function RevenueTab({ pin, bookings, blockedSlots, onJumpToPending }: Props) {
   const expenses = useExpenses(pin)
+  const income = useIncome(pin)
   const thisMonth = bangkokMonth(Date.now())
   const [period, setPeriod] = useState<Period>({ kind: 'month', key: thisMonth })
   const [picked, setPicked] = useState<string | null>(null) // trend bar the user tapped
@@ -70,6 +71,7 @@ export default function RevenueTab({ pin, bookings, blockedSlots, onJumpToPendin
   }, [bookings, blockedSlots, period])
 
   const { m, cmp, cash, pending, cams, ins, trend, pace: pc, ahead, days, mix } = data
+  const extra = otherIncome(income.income ?? [], period).reduce((s, e) => s + e.amount, 0)
   const paceTotal = Math.max(1, pc.ceiling)
   const mixMax = Math.max(1, ...mix.weekdays.map((w) => w.count))
   const trendMax = Math.max(1, ...trend.map((t) => t.net))
@@ -154,6 +156,7 @@ export default function RevenueTab({ pin, bookings, blockedSlots, onJumpToPendin
           <>
             <p className="text-3xl font-bold text-ink mt-1">{baht(m.net)}</p>
             <Delta cmp={cmp} />
+            {extra > 0 && <p className="text-xs text-gray-600 mt-1">+ รายรับอื่น {baht(extra)} · รวม <b className="text-ink">{baht(m.net + extra)}</b></p>}
             <div className="grid grid-cols-2 gap-2 mt-3 pt-3 border-t border-pink-100 text-sm">
               <div>
                 <p className="text-xs text-gray-600">จำนวนการเช่า</p>
@@ -292,7 +295,7 @@ export default function RevenueTab({ pin, bookings, blockedSlots, onJumpToPendin
         </section>
       )}
 
-      <ProfitCard bookings={bookings} period={period} data={expenses} />
+      <ProfitCard bookings={bookings} period={period} data={expenses} incomeData={income} />
 
       {period.kind === 'month' && <DailyChart bookings={bookings} month={period.key} />}
 

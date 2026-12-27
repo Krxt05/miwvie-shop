@@ -469,3 +469,35 @@ export async function addExpense(
 export async function deleteExpense(id: string, pin: string): Promise<{ success?: boolean; error?: string }> {
   return post({ action: 'deleteExpense', id, pin })
 }
+
+// Money that isn't a camera booking (e.g. renting out a battery)
+export interface Income {
+  id: string
+  date: string // yyyy-MM-dd (Bangkok)
+  amount: number
+  note: string
+}
+
+export async function listIncome(pin: string): Promise<Income[]> {
+  const data = await post({ action: 'listIncome', pin })
+  if (data.error) throw adminError(data)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return (data.income ?? []).map((r: Record<string, any>) => ({
+    id: String(r.id ?? ''),
+    date: String(r.date ?? '').slice(0, 10),
+    amount: Number(r.amount) || 0,
+    note: String(r.note ?? ''),
+  }))
+}
+
+export async function addIncome(
+  pin: string,
+  e: Omit<Income, 'id'>,
+  requestKey = newRequestKey(),
+): Promise<{ success?: boolean; id?: string; error?: string }> {
+  return post({ action: 'addIncome', pin, requestKey, ...e })
+}
+
+export async function deleteIncome(id: string, pin: string): Promise<{ success?: boolean; error?: string }> {
+  return post({ action: 'deleteIncome', id, pin })
+}

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, Plus, Trash2, X } from 'lucide-react'
 import { Booking, CameraId } from '@/types'
-import { Expense, ExpenseCategory, addExpense, deleteExpense, listExpenses } from '@/lib/api'
+import { Expense, ExpenseCategory, Income, addExpense, addIncome, deleteExpense, deleteIncome, listExpenses, listIncome } from '@/lib/api'
 import { CAMERAS, MARKET_VALUE_AS_OF } from '@/lib/cameras'
 import { bangkokDay, dayLabel } from '@/lib/admin'
 import { EXPENSE_LABEL, Period, RoiRow, assetReturn, baht, dailyNet, periodLabel, profit, roi } from '@/lib/revenue'
@@ -47,6 +47,41 @@ export function useExpenses(pin: string) {
   }, [pin])
 
   return { expenses, error, reload, add, remove }
+}
+
+let incomeCache: Income[] | null = null
+
+export function useIncome(pin: string) {
+  const [income, setIncome] = useState<Income[] | null>(incomeCache)
+  const [error, setError] = useState<string | null>(null)
+
+  const reload = useCallback(async () => {
+    try {
+      incomeCache = await listIncome(pin)
+      setIncome(incomeCache)
+      setError(null)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'โหลดรายรับอื่นไม่สำเร็จ')
+    }
+  }, [pin])
+
+  useEffect(() => { reload() }, [reload])
+
+  const add = useCallback(async (e: Omit<Income, 'id'>, requestKey: string) => {
+    const res = await addIncome(pin, e, requestKey)
+    if (res.error || !res.id) throw new Error(res.error || 'บันทึกไม่สำเร็จ')
+    incomeCache = [...(incomeCache ?? []), { ...e, id: res.id }]
+    setIncome(incomeCache)
+  }, [pin])
+
+  const remove = useCallback(async (id: string) => {
+    const res = await deleteIncome(id, pin)
+    if (res.error && res.error !== 'Not found') throw new Error(res.error)
+    incomeCache = (incomeCache ?? []).filter((x) => x.id !== id)
+    setIncome(incomeCache)
+  }, [pin])
+
+  return { income, error, add, remove }
 }
 
 // ---------- daily chart ----------
@@ -120,22 +155,23 @@ interface ProfitProps {
   bookings: Booking[]
   period: Period
   data: ReturnType<typeof useExpenses>
+  incomeData: ReturnType<typeof useIncome>
 }
 
-export function ProfitCard({ bookings, period, data }: ProfitProps) {
+export function ProfitCard({ bookings, period, data, incomeData }: ProfitProps) {
   const { expenses, error, add, remove } = data
-  const p = useMemo(() => profit(bookings, expenses ?? [], period), [bookings, expenses, period])
-  const [form, setForm] = useState(false)
+  const p = useMemo(() => profit(bookings, expenses ?? [], period, incomeData.income ?? []), [bookings, expenses, period, incomeData.income])
+  const [form, setForm] = useState<'expense' | 'income' | null>(null)
   const [showList, setShowList] = useState(false)
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
 
-  const del = async (id: string) => {
+  const del = async (id: string, drop = remove) => {
     if (confirmId !== id) { setConfirmId(id); return }
     setBusyId(id)
     setMsg(null)
-    try { await remove(id) } catch (e) { setMsg(e instanceof Error ? e.message : 'ลบไม่สำเร็จ') }
+    try { await drop(id) } catch (e) { setMsg(e instanceof Error ? e.message : 'ลบไม่สำเร็จ') }
     setBusyId(null)
     setConfirmId(null)
   }
@@ -144,22 +180,48 @@ export function ProfitCard({ bookings, period, data }: ProfitProps) {
     <section className="glass rounded-xl p-4">
       <div className="flex items-center justify-between mb-3 gap-2">
         <h3 className="font-bold text-sm">กำไร · {periodLabel(period, 'short')}</h3>
-        <button
-          onClick={() => setForm(!form)}
-          className="flex items-center gap-1 rounded-lg bg-pink text-white text-xs font-medium px-3 py-2 min-h-[36px]"
-        >
-          {form ? <X size={14} /> : <Plus size={14} />} {form ? 'ปิด' : 'เพิ่มรายจ่าย'}
-        </button>
+        <div className="flex gap-1.5">
+          {form ? (
+            <button
+              onClick={() => setForm(null)}
+              className="flex items-center gap-1 rounded-lg bg-pink text-white text-xs font-medium px-3 py-2 min-h-[36px]"
+            >
+              <X size={14} /> ปิด
+            </button>
+          ) : (
+            <>
+              <button
+                onClick={() => setForm('income')}
+                className="flex items-center gap-1 rounded-lg border border-pink text-pink text-xs font-medium px-3 py-2 min-h-[36px] whitespace-nowrap"
+              >
+                <Plus size={14} /> รายรับอื่น
+              </button>
+              <button
+                onClick={() => setForm('expense')}
+                className="flex items-center gap-1 rounded-lg bg-pink text-white text-xs font-medium px-3 py-2 min-h-[36px] whitespace-nowrap"
+              >
+                <Plus size={14} /> รายจ่าย
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
-      {form && <ExpenseForm period={period} onSave={add} onDone={() => { setForm(false); setShowList(true) }} />}
+      {form === 'expense' && <ExpenseForm period={period} onSave={add} onDone={() => { setForm(null); setShowList(true) }} />}
+      {form === 'income' && <IncomeForm period={period} onSave={incomeData.add} onDone={() => setForm(null)} />}
 
       {expenses === null && !error ? (
         <p className="text-sm text-gray-600 flex items-center gap-2"><Loader2 size={14} className="animate-spin" /> กำลังโหลดรายจ่าย…</p>
       ) : (
         <>
           <dl className="text-sm space-y-1.5">
-            <Row label="รายได้ร้าน (ค่าเช่าสุทธิ + ค่าส่งในพื้นที่)" value={baht(p.income)} />
+            <Row label="รายได้ร้าน (ค่าเช่าสุทธิ + ค่าส่งในพื้นที่)" value={baht(p.rental)} />
+            {p.other > 0 && (
+              <>
+                <Row label="รายรับอื่น" value={baht(p.other)} />
+                <Row label="รวมรายรับ" value={baht(p.income)} strong rule />
+              </>
+            )}
             <Row label="หัก ค่าใช้จ่าย" value={baht(-p.opex)} muted />
             <Row
               label={`กำไรจากการดำเนินงาน${p.margin !== null ? ` · ${p.margin}%` : ''}`}
@@ -175,6 +237,33 @@ export function ProfitCard({ bookings, period, data }: ProfitProps) {
               </>
             )}
           </dl>
+
+          {p.otherItems.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-pink-100">
+              <p className="text-xs text-gray-600">รายรับอื่น</p>
+              <ul className="mt-1 divide-y divide-pink-100 rounded-lg border border-pink-100 bg-white/60 text-xs">
+                {p.otherItems.map((e) => (
+                  <li key={e.id} className="flex items-center gap-2 px-3 py-2">
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-ink truncate">{e.note}</span>
+                      <span className="block text-gray-600">{dayLabel(`${e.date}T12:00:00+07:00`)}</span>
+                    </span>
+                    <b className="text-emerald-700 whitespace-nowrap">+{baht(e.amount)}</b>
+                    <button
+                      onClick={() => del(e.id, incomeData.remove)}
+                      disabled={busyId === e.id}
+                      aria-label={confirmId === e.id ? 'กดอีกครั้งเพื่อยืนยันลบ' : 'ลบรายรับอื่น'}
+                      className={`rounded-md min-w-[36px] min-h-[36px] flex items-center justify-center ${
+                        confirmId === e.id ? 'bg-red-600 text-white px-2' : 'text-gray-500 hover:text-red-600'
+                      }`}
+                    >
+                      {busyId === e.id ? <Loader2 size={14} className="animate-spin" /> : confirmId === e.id ? 'ลบ?' : <Trash2 size={14} />}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {p.items.length > 0 && (
             <div className="mt-3 pt-3 border-t border-pink-100">
@@ -217,11 +306,11 @@ export function ProfitCard({ bookings, period, data }: ProfitProps) {
             </div>
           )}
           {p.items.length === 0 && !form && (
-            <p className="text-xs text-gray-600 mt-3">ยังไม่มีรายจ่ายใน{periodLabel(period, 'short')} — กด &quot;เพิ่มรายจ่าย&quot; เมื่อซื้อของ/ซ่อม/ซื้อกล้อง</p>
+            <p className="text-xs text-gray-600 mt-3">ยังไม่มีรายจ่ายใน{periodLabel(period, 'short')} — กด &quot;รายจ่าย&quot; เมื่อซื้อของ/ซ่อม/ซื้อกล้อง</p>
           )}
         </>
       )}
-      {(error || msg) && <p className="text-xs text-red-700 mt-2">{msg || error}</p>}
+      {(error || incomeData.error || msg) && <p className="text-xs text-red-700 mt-2">{msg || error || `รายรับอื่น: ${incomeData.error}`}</p>}
     </section>
   )
 }
@@ -317,6 +406,62 @@ function ExpenseForm({ period, onSave, onDone }: {
   )
 }
 
+function IncomeForm({ period, onSave, onDone }: {
+  period: Period
+  onSave: (e: Omit<Income, 'id'>, key: string) => Promise<void>
+  onDone: () => void
+}) {
+  const today = bangkokDay(Date.now())
+  const [date, setDate] = useState(today.startsWith(period.key) ? today : period.kind === 'month' ? `${period.key}-01` : `${period.key}-01-01`)
+  const [amount, setAmount] = useState('')
+  const [note, setNote] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  // Same key for retries, so a timeout + retry can't add it twice
+  const key = useRef(newKey())
+
+  const submit = async (ev: React.FormEvent) => {
+    ev.preventDefault()
+    const n = Number(amount)
+    if (!(n > 0)) { setErr('ใส่จำนวนเงิน'); return }
+    if (!note.trim()) { setErr('ใส่รายละเอียดรายรับ'); return }
+    setSaving(true)
+    setErr(null)
+    try {
+      await onSave({ date, amount: n, note: note.trim() }, key.current)
+      onDone()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'บันทึกไม่สำเร็จ')
+      setSaving(false)
+    }
+  }
+
+  const field = 'w-full rounded-lg border border-pink-100 bg-white px-3 py-2 text-base md:text-sm'
+  return (
+    <form onSubmit={submit} className="mb-4 space-y-2 rounded-lg border border-pink-100 bg-pink-50/50 p-3">
+      <div className="grid grid-cols-2 gap-2">
+        <label className="text-xs text-gray-600 space-y-1">
+          <span>วันที่รับเงิน</span>
+          <input type="date" value={date} max={today} onChange={(e) => setDate(e.target.value)} className={field} required />
+        </label>
+        <label className="text-xs text-gray-600 space-y-1">
+          <span>จำนวนเงิน (บาท)</span>
+          <input type="number" inputMode="decimal" min="0" step="any" value={amount} onChange={(e) => setAmount(e.target.value)} className={field} placeholder="0" required />
+        </label>
+      </div>
+      <label className="block text-xs text-gray-600 space-y-1">
+        <span>รายละเอียด</span>
+        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} className={field} placeholder="เช่น ปล่อยเช่าแบต 1 วัน" required />
+      </label>
+      <p className="text-[11px] text-gray-600">ใช้กับเงินที่ไม่มีใบจองกล้องเท่านั้น ค่าเช่ากล้องระบบนับให้แล้ว</p>
+      {err && <p className="text-xs text-red-700">{err}</p>}
+      <button type="submit" disabled={saving} className="w-full rounded-lg bg-pink text-white text-sm font-medium py-2.5 disabled:opacity-60 flex items-center justify-center gap-2">
+        {saving && <Loader2 size={14} className="animate-spin" />} บันทึกรายรับ
+      </button>
+    </form>
+  )
+}
+
 // ---------- ROI ----------
 
 // How far below market a quick second-hand sale usually lands
@@ -348,7 +493,7 @@ export function RoiCard({ bookings, data }: { bookings: Booking[]; data: ReturnT
       <p className="text-[11px] text-gray-600 mb-3">นับเฉพาะเงินที่ได้แล้ว (ลูกค้ารับกล้องไปแล้ว) เทียบกับค่าซื้อ + ค่าซ่อม</p>
       {withCost.length === 0 ? (
         <p className="text-sm text-gray-600">
-          ยังไม่มีราคาซื้อกล้อง — กด &quot;เพิ่มรายจ่าย&quot; แล้วเลือกหมวด &quot;ซื้อกล้อง&quot; ใส่ราคาที่ซื้อแต่ละรุ่น (ใส่วันที่ซื้อจริง)
+          ยังไม่มีราคาซื้อกล้อง — กด &quot;รายจ่าย&quot; แล้วเลือกหมวด &quot;ซื้อกล้อง&quot; ใส่ราคาที่ซื้อแต่ละรุ่น (ใส่วันที่ซื้อจริง)
         </p>
       ) : (
         <>
