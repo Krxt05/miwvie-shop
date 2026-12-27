@@ -409,7 +409,17 @@ function BookPage() {
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>, field: 'id' | 'ig') {
     const file = e.target.files?.[0]
     if (!file) return
-    const b64 = await compressImage(file)
+    const errKey = field === 'id' ? 'idCard' : 'igProfile'
+    let b64: string
+    try {
+      b64 = await compressImage(file)
+    } catch {
+      // e.g. a HEIC photo on Android/PC: the browser can't read it
+      e.target.value = ''
+      setErrors((prev) => ({ ...prev, [errKey]: 'เปิดไฟล์รูปนี้ไม่ได้ กรุณาใช้ไฟล์ JPG หรือ PNG หรือแคปหน้าจอรูปแล้วอัปโหลดใหม่' }))
+      return
+    }
+    setErrors((prev) => ({ ...prev, [errKey]: '' }))
     if (field === 'id') setIdCardImage(b64)
     else setIgProfileImage(b64)
   }

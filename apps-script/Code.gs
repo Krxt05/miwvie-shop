@@ -334,11 +334,25 @@ function getSpreadsheet() {
   const props = PropertiesService.getScriptProperties()
   let ssId = props.getProperty('SPREADSHEET_ID')
   if (ssId) {
-    try { return SpreadsheetApp.openById(ssId) } catch (e) {}
+    // Never fall through to create() here: one Google hiccup would then point
+    // the shop at a brand-new empty sheet and every booking would "vanish".
+    try { return SpreadsheetApp.openById(ssId) } catch (e) { Utilities.sleep(800) }
+    try { return SpreadsheetApp.openById(ssId) } catch (e) {
+      Logger.log('openById failed: ' + e.message)
+      throw new Error('เปิดชีทข้อมูลไม่ได้ชั่วคราว กรุณาลองใหม่')
+    }
   }
   const ss = SpreadsheetApp.create('MIWVIE SHOP — Bookings')
   props.setProperty('SPREADSHEET_ID', ss.getId())
   return ss
+}
+
+// Typed text on its way into a cell. Sheets would turn "12/5" (a house number)
+// into a date and run "=..." as a formula; a leading apostrophe keeps it text
+// and isn't part of the value read back.
+function cellText_(value) {
+  const s = String(value == null ? '' : value).trim()
+  return /^[=+]/.test(s) || /^\d[\d\s\/\-.:,]*$/.test(s) ? "'" + s : s
 }
 
 // ── Entry points ────────────────────────────────────────────
@@ -989,12 +1003,12 @@ function createBooking(data) {
       delivery_fee: quote.deliveryFee,
       total_amount: totalAmount,
       pickup_type: data.pickupType === 'delivery' ? 'delivery' : 'self',
-      pickup_address: String(data.pickupAddress || '').trim(),
+      pickup_address: cellText_(data.pickupAddress),
       return_type: data.returnType === 'delivery' ? 'delivery' : 'self',
-      return_address: String(data.returnAddress || '').trim(),
-      customer_name: String(data.customerName || '').trim(),
+      return_address: cellText_(data.returnAddress),
+      customer_name: cellText_(data.customerName),
       customer_phone: String(data.customerPhone || '').trim(),
-      customer_ig: String(data.customerIG || '').trim(),
+      customer_ig: cellText_(data.customerIG),
       contact_channel: data.contactChannel === 'line' ? 'line' : data.contactChannel === 'ig' ? 'ig' : '',
       id_card_url: idCardUrl,
       ig_profile_url: igUrl,
@@ -1004,10 +1018,10 @@ function createBooking(data) {
       discount_code: data.discountCode || '',
       discount_amount: discountAmount,
       rental_area: isProvincial ? 'provincial' : 'local',
-      shipping_address: String(data.shippingAddress || '').trim(),
-      shipping_subdistrict: String(data.shippingSubdistrict || '').trim(),
-      shipping_district: String(data.shippingDistrict || '').trim(),
-      shipping_province: String(data.shippingProvince || '').trim(),
+      shipping_address: cellText_(data.shippingAddress),
+      shipping_subdistrict: cellText_(data.shippingSubdistrict),
+      shipping_district: cellText_(data.shippingDistrict),
+      shipping_province: cellText_(data.shippingProvince),
       shipping_postal_code: String(data.shippingPostalCode || '').trim(),
       returned_at: '',
       access_token: accessToken,
@@ -1706,7 +1720,7 @@ function updateAdminNotes(bookingId, notes, pin) {
     const fresh = sheet.getRange(1, iId + 1, sheet.getLastRow(), 1).getValues()
     for (let i = 1; i < fresh.length; i++) {
       if (String(fresh[i][0]) !== String(bookingId)) continue
-      sheet.getRange(i + 1, iNotes + 1).setValue(text)
+      sheet.getRange(i + 1, iNotes + 1).setValue(cellText_(text))
       return { success: true, notes: text }
     }
     return { error: 'Booking not found' }
@@ -1787,7 +1801,7 @@ function blockDates(cameraId, start, end, reason, pin, requestedQuantity, reques
     }
     const id = 'BLK-' + Date.now()
     const values = {
-      id: id, camera_id: cameraId, start_datetime: start, end_datetime: end, reason: reason || '',
+      id: id, camera_id: cameraId, start_datetime: start, end_datetime: end, reason: cellText_(reason),
       created_at: new Date().toISOString(), quantity: quantity, request_key: key, mode: mode,
     }
     sheet.appendRow(header.map(function (name) { return values.hasOwnProperty(name) ? values[name] : '' }))
@@ -1951,7 +1965,7 @@ function addExpense(body) {
       }
     }
     const id = 'EX' + Date.now().toString(36).toUpperCase() + Math.floor(Math.random() * 1296).toString(36).toUpperCase()
-    const row = { id: id, date: date, category: category, amount: amount, camera_id: cameraId, note: note, created_at: new Date().toISOString(), request_key: requestKey }
+    const row = { id: id, date: date, category: category, amount: amount, camera_id: cameraId, note: cellText_(note), created_at: new Date().toISOString(), request_key: requestKey }
     // Keep the date as text so Sheets doesn't shift it by timezone
     sheet.appendRow(EXPENSE_HEADERS.map(function (h) { return h === 'date' ? "'" + date : row[h] }))
     return { success: true, id: id }

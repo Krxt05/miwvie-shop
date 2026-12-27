@@ -224,7 +224,10 @@ export function cameraRows(
           if (!isNaN(back) && back < tail) tail = back // marked returned frees the unit
           return { start: pickup - PROVINCIAL_BUFFER_MS, end: tail, weight: 1 }
         }
-        return { start: pickup, end: ret + BATTERY_CHARGE_BUFFER_MS, weight: 1 }
+        let end = ret + BATTERY_CHARGE_BUFFER_MS
+        const freed = b.bookingStatus === 'returned' ? ms(b.queueReleasedAt) : NaN // "ปล่อยคิว"
+        if (!isNaN(freed) && freed < end) end = freed
+        return { start: pickup, end, weight: 1 }
       })
     for (const bl of blocks) {
       if (bl.cameraId !== c.id && bl.cameraId !== 'ALL') continue

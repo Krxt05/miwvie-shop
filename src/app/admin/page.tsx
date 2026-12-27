@@ -87,7 +87,13 @@ function AdminApp() {
         listBlockedSlots(p).catch(() => null),
       ])
       if (data === null) return 'badpin'
-      if (seq !== loadSeq.current || writesAtStart !== writeSeq.current) return 'ok' // superseded
+      if (seq !== loadSeq.current) return 'ok' // a newer reload is on its way
+      if (writesAtStart !== writeSeq.current) {
+        // Dropped because of our own write: make the next poll reload, or a
+        // change from the other phone in this reply would never show
+        version.current = ''
+        return 'ok'
+      }
       setBookings(data)
       if (blocks) setBlockedSlots(blocks)
       setUpdatedAt(Date.now())
@@ -210,6 +216,7 @@ function AdminApp() {
     } catch (e) {
       toast(e instanceof Error ? e.message : 'อัปเดตสถานะไม่สำเร็จ', 'error')
     } finally {
+      writeSeq.current++ // a reload that read the sheet mid-write is stale too
       markBusy(b.bookingId, false)
     }
   }, [markBusy, replaceRow, toast])
@@ -251,6 +258,8 @@ function AdminApp() {
     } catch (e) {
       toast(e instanceof Error ? e.message : 'บันทึกโน้ตไม่สำเร็จ', 'error')
       return false
+    } finally {
+      writeSeq.current++
     }
   }, [toast])
 
@@ -403,7 +412,7 @@ function AdminApp() {
             blockedSlots={blockedSlots}
             setBlockedSlots={setBlockedSlots}
             onOpenBooking={openBooking}
-            onBookingSaved={replaceRow}
+            onBookingSaved={(row) => { writeSeq.current++; replaceRow(row) }}
           />
         )}
         {tab === 'revenue' && (
