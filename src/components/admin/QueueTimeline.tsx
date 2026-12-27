@@ -14,7 +14,10 @@ import { MODE_LABEL } from '@/lib/closures'
 // lane; more lanes than units means the model is overbooked.
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const LANE_PX = 26
+const LANE_PX = 32
+// A 6-hour rental is ~6px wide on a phone, far less than a fingertip. A tap in
+// its lane within this many px of its centre counts as a tap on it.
+const TAP_REACH_PX = 14
 const MONTH_DAY_PX = 32
 const LABEL_PX = 84
 
@@ -157,6 +160,10 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
     for (const p of row.placed) if (p.start < to && p.end > from && p.lane < row.units) busy.add(p.lane)
     return Math.max(0, row.units - busy.size)
   }
+  // Cameras still out past their booked return: the bar has ended, but the unit
+  // isn't in the shop, so "ว่างตอนนี้" must not count it
+  const lateOut = (row: ModelRow) =>
+    row.placed.filter((p) => p.booking?.bookingStatus === 'active' && p.end <= now).length
 
   const selRow = sel ? rows.find((r) => r.id === sel.cameraId) : undefined
   const selectedItem: Item | undefined = sel?.kind === 'item'
@@ -180,7 +187,29 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
     return m
   })()
 
-  function tapTrack(e: React.MouseEvent<HTMLDivElement>, cameraId: CameraId) {
+  const toggleItem = (key: string, cameraId: CameraId) =>
+    setSel((cur) => (cur?.kind === 'item' && cur.key === key && cur.cameraId === cameraId ? null : { kind: 'item', key, cameraId }))
+
+  // The bar a tap was meant for when it landed just beside it (same lane only)
+  function barNear(e: React.MouseEvent<HTMLElement>, track: HTMLElement, row: ModelRow): Placed | undefined {
+    if (e.detail === 0) return undefined // keyboard "click" has no position
+    const rect = track.getBoundingClientRect()
+    const x = e.clientX - rect.left
+    const lane = Math.floor((e.clientY - rect.top - 1) / LANE_PX)
+    let best: Placed | undefined
+    let bestGap = TAP_REACH_PX
+    for (const p of row.placed) {
+      if (p.lane !== lane || p.end <= rangeStart || p.start >= rangeEnd) continue
+      const gap = Math.abs((pct((Math.max(p.start, rangeStart) + Math.min(p.end, rangeEnd)) / 2) / 100) * rect.width - x)
+      if (gap <= bestGap) { best = p; bestGap = gap }
+    }
+    return best
+  }
+
+  function tapTrack(e: React.MouseEvent<HTMLDivElement>, row: ModelRow) {
+    const cameraId = row.id
+    const near = barNear(e, e.currentTarget, row)
+    if (near) { toggleItem(near.key, cameraId); return }
     const rect = e.currentTarget.getBoundingClientRect()
     const idx = Math.min(dayKeys.length - 1, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * dayKeys.length)))
     const day = dayKeys[idx]
@@ -247,7 +276,8 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
             const lanes = Math.max(row.units, ...visible.map((p) => p.lane + 1))
             const overbooked = visible.some((p) => p.conflict)
             const closures = row.closures.filter((p) => p.end > rangeStart && p.start < rangeEnd)
-            const freeNow = freeOn(row, now, now + 60_000)
+            const late = lateOut(row)
+            const freeNow = Math.max(0, freeOn(row, now, now + 60_000) - late)
             return (
               <div key={row.id} className="flex border-t border-cream">
                 <div className="shrink-0 sticky left-0 z-20 bg-white pr-2 py-1.5 flex flex-col justify-center" style={{ width: LABEL_PX }}>
@@ -258,11 +288,12 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
                   <p className={`text-[11px] tabular-nums ${freeNow > 0 ? 'text-emerald-700' : 'text-gray-600'}`}>
                     ว่างตอนนี้ {freeNow}/{row.units}
                   </p>
+                  {late > 0 && <p className="text-[11px] text-red-700">เลยกำหนด {late}</p>}
                 </div>
                 <div
                   className="relative flex-1 cursor-pointer"
                   style={{ width: trackWidth, height: lanes * LANE_PX + 6 }}
-                  onClick={(e) => tapTrack(e, row.id)}
+                  onClick={(e) => tapTrack(e, row)}
                   role="presentation"
                 >
                   {/* day grid */}
@@ -282,7 +313,12 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
                       <button
                         key={c.key}
                         type="button"
-                        onClick={(e) => { e.stopPropagation(); setSel({ kind: 'item', key: c.key, cameraId: row.id }) }}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          const near = barNear(e, e.currentTarget.parentElement!, row)
+                          if (near) toggleItem(near.key, row.id)
+                          else setSel({ kind: 'item', key: c.key, cameraId: row.id })
+                        }}
                         aria-label={`${m === 'hold' ? 'ปิดร้าน' : MODE_LABEL[m]} ${dayTimeLabel(c.start)} ถึง ${dayTimeLabel(c.end)}`}
                         className={`absolute top-0 bottom-0 z-[2] overflow-hidden ${m === 'hold' ? 'opacity-70' : m === 'nopickup' ? 'border-2 border-dashed border-gray-500 rounded-md' : 'opacity-80'}`}
                         style={{ left: `${pct(c.start)}%`, width: `${pct(c.end) - pct(c.start)}%`, minWidth: 4, ...(m === 'hold' ? STRIPES : m === 'closed' ? CLOSED_STRIPES : {}) }}
@@ -306,7 +342,7 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
                       coreWidth={p.end > p.start ? ((Math.min(p.coreEnd, rangeEnd) - Math.max(p.coreStart, rangeStart)) / (Math.min(p.end, rangeEnd) - Math.max(p.start, rangeStart))) * 100 : 100}
                       over={Boolean(p.conflict)}
                       selected={sel?.kind === 'item' && sel.key === p.key}
-                      onSelect={() => setSel((cur) => (cur?.kind === 'item' && cur.key === p.key ? null : { kind: 'item', key: p.key, cameraId: row.id }))}
+                      onSelect={() => toggleItem(p.key, row.id)}
                     />
                   ))}
                 </div>
@@ -342,11 +378,11 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
                 <p className="text-xs text-gray-700 tabular-nums">
                   {prov ? `ต่างจังหวัด · ถึงมือ ${dayLabel(b.pickupDatetime)} → คืน ${dayLabel(b.returnDatetime)}` : `${dayTimeLabel(b.pickupDatetime)} → ${dayTimeLabel(b.returnDatetime)}`}
                 </p>
-                <p className="text-xs text-gray-700">{STATUS_LABEL[b.bookingStatus]} · {baht(Number(b.totalAmount) || 0)}</p>
+                <p className="text-xs text-gray-700">{b.bookingId} · {STATUS_LABEL[b.bookingStatus]} · {baht(Number(b.totalAmount) || 0)}</p>
                 <button onClick={() => onOpenBooking(b.bookingId)} disabled={!b.bookingId} className="mt-1 min-h-11 px-4 rounded-xl bg-pink text-white text-sm font-medium inline-flex items-center gap-1.5">
                   <ExternalLink size={15} /> เปิดใบจอง
                 </button>
-                {b.bookingStatus === 'returned' && b.bookingId && (
+                {b.bookingStatus === 'returned' && b.bookingId && (b.queueReleasedAt || selectedItem.end > now) && (
                   <ReleaseQueue key={b.bookingId} booking={b} onRelease={onReleaseQueue} />
                 )}
               </div>
@@ -372,26 +408,21 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
                 {selRow.name} ช่วงเดียวกัน · ใช้สูงสุด {peakDuring}/{selRow.units}
                 {peakDuring > selRow.units && ` — เกิน ${peakDuring - selRow.units}`}
               </p>
-              <ul className="mt-1 space-y-0.5 text-gray-700">
-                {sameTime.map((p) => (
-                  <li key={p.key} className={p.conflict ? 'text-red-700' : ''}>
-                    {p.kind === 'block' ? `บล็อก${p.block?.reason ? ` (${p.block.reason})` : ''}` : `${p.booking?.customerName} · ${p.booking?.bookingId}`}
-                    {' · '}{dayTimeLabel(p.coreStart)} – {dayTimeLabel(p.coreEnd)}
-                  </li>
-                ))}
-              </ul>
+              <PickList items={sameTime} selectedKey={selectedItem?.key} onPick={(key) => setSel({ kind: 'item', key, cameraId: selRow.id })} />
             </div>
           )}
           {sel.kind === 'empty' && (() => {
             const row = rows.find((r) => r.id === sel.cameraId)!
             const from = bkkMidnight(sel.day)
             const free = freeOn(row, from, from + DAY_MS)
+            const onDay = Array.from(new Map(row.placed.filter((p) => p.start < from + DAY_MS && p.end > from).map((p) => [p.key, p])).values())
             return (
               <div className="space-y-1 pr-8">
                 <p className="font-semibold text-ink">{row.name} · {WEEKDAY.format(new Date(from + 12 * 3600_000))} {dayLabel(from)}</p>
                 <p className={`text-xs ${free > 0 ? 'text-emerald-700' : 'text-gray-700'}`}>
-                  {free > 0 ? `ว่างทั้งวัน ${free}/${row.units} ตัว` : 'วันนี้มีคิวเต็มบางช่วง — แตะแถบเพื่อดูรายละเอียด'}
+                  {free > 0 ? `ว่างทั้งวัน ${free}/${row.units} ตัว` : 'วันนี้มีคิวเต็มบางช่วง'}
                 </p>
+                {onDay.length > 0 && <PickList items={onDay} onPick={(key) => setSel({ kind: 'item', key, cameraId: row.id })} />}
                 <button onClick={() => onBlockDay(row.id, sel.day)} className="mt-1 min-h-11 px-4 rounded-xl border border-pink-200 text-pink text-sm font-medium inline-flex items-center gap-1.5">
                   <Plus size={15} /> บล็อก {row.name} วันนี้
                 </button>
@@ -401,6 +432,32 @@ export default function QueueTimeline({ bookings, blocks, onOpenBooking, onBlock
         </div>
       )}
     </section>
+  )
+}
+
+// Bookings/blocks as full-width rows: the sure way to reach a bar too thin to tap
+function PickList({ items, selectedKey, onPick }: { items: Placed[]; selectedKey?: string; onPick: (key: string) => void }) {
+  return (
+    <ul className="mt-1 space-y-1 text-xs text-gray-700">
+      {items.map((p) => {
+        const picked = p.key === selectedKey
+        return (
+          <li key={p.key}>
+            <button
+              type="button"
+              onClick={() => onPick(p.key)}
+              aria-pressed={picked}
+              className={`w-full min-h-11 rounded-lg px-2.5 py-1.5 text-left bg-white ring-1 ${picked ? 'ring-ink' : 'ring-pink-900/10'} ${p.conflict ? 'text-red-700' : ''}`}
+            >
+              <span className="block font-medium">
+                {p.kind === 'block' ? `บล็อก${p.block?.reason ? ` (${p.block.reason})` : ''}` : `${p.booking?.customerName} · ${p.booking?.bookingId}`}
+              </span>
+              <span className="block tabular-nums">{dayTimeLabel(p.coreStart)} – {dayTimeLabel(p.coreEnd)}</span>
+            </button>
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 
@@ -448,14 +505,14 @@ function Bar({ p, left, width, coreLeft, coreWidth, over, selected, onSelect }: 
     >
       {isBlock ? (
         // A block laid over bookings stays unlabelled so the booking name reads
-        <span className="relative px-1.5 text-[11px] leading-[22px] font-medium truncate block text-gray-700">{label}</span>
+        <span className="relative px-1.5 text-[11px] leading-[28px] font-medium truncate block text-gray-700">{label}</span>
       ) : (
         // The name sits on the rental itself, not on the pale ship/charge margin
         <span
           className={`absolute top-0 bottom-0 rounded-[5px] overflow-hidden ${core}`}
           style={{ left: `${Math.max(0, coreLeft)}%`, width: `${Math.max(0, Math.min(100, coreWidth))}%` }}
         >
-          <span className="px-1.5 text-[11px] leading-[22px] font-medium truncate block">{label}</span>
+          <span className="px-1.5 text-[11px] leading-[28px] font-medium truncate block">{label}</span>
         </span>
       )}
     </button>

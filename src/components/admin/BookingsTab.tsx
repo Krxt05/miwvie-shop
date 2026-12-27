@@ -59,6 +59,9 @@ export default function BookingsTab({ bookings, filters, setFilters, expanded, o
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
+    // Phone as people type it: 081-234-5678, 081 234 5678 (sheet rows may lack the 0)
+    const phoneQ = /^[\d\s+-]+$/.test(q) ? q.replace(/\D/g, '').replace(/^0/, '') : ''
+    const exact = (b: Booking) => Number(q !== '' && b.bookingId.toLowerCase() === q)
     return bookings
       .filter((b) => {
         if (filters.status === 'open' && !isOpen(b)) return false
@@ -73,7 +76,7 @@ export default function BookingsTab({ bookings, filters, setFilters, expanded, o
           return (
             b.bookingId.toLowerCase().includes(q) ||
             String(b.customerName).toLowerCase().includes(q) ||
-            String(b.customerPhone).replace(/\D/g, '').includes(q.replace(/^0/, '')) ||
+            (phoneQ !== '' && String(b.customerPhone).replace(/\D/g, '').includes(phoneQ)) ||
             String(b.customerIG).toLowerCase().includes(q) ||
             b.contactChannel === q ||
             String(b.adminNotes).toLowerCase().includes(q)
@@ -82,6 +85,9 @@ export default function BookingsTab({ bookings, filters, setFilters, expanded, o
         return true
       })
       .sort((a, b) => {
+        // A full booking ID puts that booking first, above ones whose note mentions it
+        const hit = exact(b) - exact(a)
+        if (hit) return hit
         if (filters.sort === 'createdDesc') return ms(b.createdAt) - ms(a.createdAt)
         if (filters.sort === 'pickupDesc') return ms(b.pickupDatetime) - ms(a.pickupDatetime)
         return ms(a.pickupDatetime) - ms(b.pickupDatetime)

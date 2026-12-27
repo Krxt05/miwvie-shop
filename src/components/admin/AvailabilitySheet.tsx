@@ -133,7 +133,9 @@ export default function AvailabilitySheet({ bookings, blockedSlots, onClose }: P
               {result.map((r) => (
                 <li key={r.id} className="flex items-center justify-between px-3 min-h-11 text-sm">
                   <span className="text-ink">{r.name}</span>
-                  {r.free > 0 ? (
+                  {r.closedReason ? (
+                    <span className="text-red-700">{r.closedReason.split(' ')[0]}</span>
+                  ) : r.free > 0 ? (
                     <span className="text-emerald-700 font-semibold">ว่าง{r.units > 1 ? ` ${r.free}/${r.units}` : ''}</span>
                   ) : (
                     <span className="text-red-700">เต็ม</span>

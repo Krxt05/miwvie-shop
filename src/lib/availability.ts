@@ -71,7 +71,7 @@ function peakUse(spans: Span[], from: number, to: number): number {
   return peak
 }
 
-export interface ModelAvailability { id: CameraId; name: string; units: number; free: number }
+export interface ModelAvailability { id: CameraId; name: string; units: number; free: number; closedReason: string }
 
 export function checkAvailability(
   bookings: Booking[],
@@ -82,6 +82,15 @@ export function checkAvailability(
 ): ModelAvailability[] {
   const from = start.getTime() - (area === 'provincial' ? SHIP_MS : 0)
   const to = end.getTime() + (area === 'provincial' ? SHIP_MS : BATTERY_CHARGE_BUFFER_MS)
+  // Shop closures hold no unit but forbid the handover — the website refuses
+  // these times, so the answer to the customer must too
+  const closures: Closure[] = []
+  for (const bl of blocks) {
+    if (bl.mode === 'hold') continue
+    const s = new Date(bl.startDatetime).getTime()
+    const e = new Date(bl.endDatetime).getTime()
+    if (!isNaN(s) && !isNaN(e)) closures.push({ cameraId: bl.cameraId, start: s, end: e, mode: bl.mode })
+  }
   return CAMERAS.map((c) => {
     const spans: Span[] = []
     for (const b of bookings) {
@@ -98,7 +107,7 @@ export function checkAvailability(
       spans.push({ start: s, end: e, weight: blockWeight(bl, c.quantity) })
     }
     const free = Math.max(0, c.quantity - peakUse(spans, from, to))
-    return { id: c.id, name: c.shortName, units: c.quantity, free }
+    return { id: c.id, name: c.shortName, units: c.quantity, free, closedReason: handoverError(closures, c.id, area, start.getTime(), end.getTime()) }
   })
 }
 
@@ -107,8 +116,10 @@ export function availabilityReply(result: ModelAvailability[], area: RentalArea,
   const range = area === 'provincial'
     ? `${dayLabel(start)} – ${dayLabel(end)} (ส่งต่างจังหวัด)`
     : `${dayTimeLabel(start)} – ${dayTimeLabel(end)}`
-  const free = result.filter((r) => r.free > 0).map((r) => r.name)
-  const full = result.filter((r) => r.free === 0).map((r) => r.name)
+  const reason = result[0]?.closedReason
+  if (reason && result.every((r) => r.closedReason)) return `📷 คิว ${range}\n❌ ${reason}`
+  const free = result.filter((r) => r.free > 0 && !r.closedReason).map((r) => r.name)
+  const full = result.filter((r) => r.free === 0 || r.closedReason).map((r) => r.name)
   const lines = [`📷 คิว ${range}`]
   lines.push(free.length ? `✅ ว่าง: ${free.join(', ')}` : '❌ ช่วงนี้เต็มทุกรุ่น')
   if (free.length && full.length) lines.push(`❌ เต็ม: ${full.join(', ')}`)

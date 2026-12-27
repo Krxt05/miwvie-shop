@@ -1672,6 +1672,9 @@ function updateBookingStatus(bookingId, status, pin, expectedStatus) {
         // Walked back from returned: the unit is out again, keep the queue blocked.
         set(iReturnedAt, '')
       }
+      // Same for "ปล่อยคิว": left behind, it would free the slot again by itself
+      // the next time this booking is marked returned.
+      if (current === 'returned') set(col('queue_released_at'), '')
       SpreadsheetApp.flush()
 
       // The row as saved, so the admin list picks up the new timestamps too.
