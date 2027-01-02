@@ -7,6 +7,7 @@ import { bangkokMonth, isPaid } from '@/lib/admin'
 import {
   Period, baht, bookedAhead, cameraRows, cashByDay, cashIn, comparison, inPeriod, insights, money, monthShort,
   otherIncome, pace, periodLabel, rentalMix, revenueCsv, shiftMonth, shiftPeriod, sumNet,
+  taxCsv, taxMonths, type TaxRange,
 } from '@/lib/revenue'
 import { dayLabel, weekdayLabel } from '@/lib/admin'
 import { DailyChart, ProfitCard, RoiCard, useExpenses, useIncome } from '@/components/admin/MoneyCards'
@@ -88,12 +89,20 @@ export default function RevenueTab({ pin, bookings, blockedSlots, onJumpToPendin
   }
   const go = (delta: number) => { setPicked(null); setPeriod(shiftPeriod(period, delta)) }
 
-  const downloadCsv = () => {
-    const blob = new Blob([revenueCsv(bookings, period)], { type: 'text/csv;charset=utf-8' })
+  // Never hand over a tax file that is quietly missing expenses or income
+  const taxReady = Boolean(expenses.expenses && income.income && !expenses.error && !income.error)
+  const downloadTax = (range: TaxRange) => {
+    if (!expenses.expenses || !income.income) return
+    const { from, to, label } = taxMonths(period, range)
+    saveCsv(taxCsv(bookings, expenses.expenses, income.income, from, to, label), `miwvie-tax-${from === to ? from : `${from}_${to}`}.csv`)
+  }
+
+  const saveCsv = (text: string, name: string) => {
+    const blob = new Blob([text], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `miwvie-revenue-${period.key}.csv`
+    a.download = name
     document.body.appendChild(a)
     a.click()
     a.remove()
@@ -478,9 +487,35 @@ export default function RevenueTab({ pin, bookings, blockedSlots, onJumpToPendin
         )}
       </section>
 
-      <button onClick={downloadCsv} className="w-full flex items-center justify-center gap-1.5 text-xs text-gray-600 hover:text-pink py-2">
-        <Download size={14} /> ส่งออก CSV · {label}
-      </button>
+      <section className="glass rounded-xl p-4 space-y-2">
+        <h3 className="font-bold text-sm">ส่งออกไฟล์ CSV</h3>
+        <p className="text-xs text-gray-600">
+          รายงานเงินสดรับ-จ่ายสำหรับภาษี นับตามวันที่เงินเข้า รวมรายรับอื่นและรายจ่าย ยอดจึงไม่ตรงกับรายได้ด้านบนซึ่งนับตามวันรับกล้อง
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {(period.kind === 'month' ? ['month'] as const : ['half', 'year'] as const).map((r) => (
+            <button
+              key={r}
+              onClick={() => downloadTax(r)}
+              disabled={!taxReady}
+              className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-pink text-white text-xs font-medium px-3 min-h-[44px] disabled:opacity-50"
+            >
+              <Download size={14} /> ภาษี · {taxMonths(period, r).label}
+            </button>
+          ))}
+        </div>
+        {!taxReady && (
+          <p className="text-xs text-gray-600" role="status">
+            {expenses.error || income.error ? 'โหลดรายรับหรือรายจ่ายไม่สำเร็จ กรุณาโหลดหน้าใหม่ก่อนส่งออก' : 'กำลังโหลดรายรับและรายจ่าย…'}
+          </p>
+        )}
+        <button
+          onClick={() => saveCsv(revenueCsv(bookings, period), `miwvie-revenue-${period.key}.csv`)}
+          className="w-full flex items-center justify-center gap-1.5 text-xs text-gray-600 hover:text-pink min-h-[44px]"
+        >
+          <Download size={14} /> รายละเอียดการจอง · {label}
+        </button>
+      </section>
     </div>
   )
 }

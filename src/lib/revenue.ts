@@ -306,6 +306,17 @@ const bkkDateTime = (v?: string | Date) => {
   return new Date(t + 7 * HOUR_MS).toISOString().slice(0, 16).replace('T', ' ')
 }
 
+function toCsv(rows: unknown[][]): string {
+  const esc = (v: unknown) => {
+    let s = String(v ?? '')
+    // Typed text such as "=..." must not run as a formula when Excel opens it
+    if (typeof v === 'string' && /^[=+\-@\t]/.test(s)) s = `'${s}`
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  }
+  // BOM so Excel opens the Thai text as UTF-8
+  return '\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\r\n')
+}
+
 export function revenueCsv(bookings: Booking[], p: Period): string {
   const head = [
     'เลขจอง', 'วันที่จอง', 'วันรับกล้อง', 'วันยืนยันรับเงิน', 'รุ่น', 'พื้นที่', 'ชื่อลูกค้า',
@@ -328,12 +339,88 @@ export function revenueCsv(bookings: Booking[], p: Period): string {
         b.bookingStatus, isPaid(b) ? 'ใช่' : 'ไม่',
       ]
     })
-  const esc = (v: unknown) => {
-    const s = String(v ?? '')
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  return toCsv([head, ...rows])
+}
+
+// ---------- cash book for the tax return ----------
+
+export type TaxRange = 'month' | 'half' | 'year'
+
+// Months covered, inclusive. 'half' is Jan-Jun, the span ภ.ง.ด.94 asks for.
+export function taxMonths(p: Period, range: TaxRange): { from: string; to: string; label: string } {
+  const year = p.key.slice(0, 4)
+  if (range === 'month') return { from: p.key, to: p.key, label: periodLabel(p) }
+  if (range === 'half') return { from: `${year}-01`, to: `${year}-06`, label: `ม.ค.–มิ.ย. ${Number(year) + 543}` }
+  return { from: `${year}-01`, to: `${year}-12`, label: `ปี ${Number(year) + 543}` }
+}
+
+interface CashRow { day: string; item: string; received: number; paid: number; note: string }
+
+// The Revenue Department's รายงานเงินสดรับ-จ่าย. Unlike the rest of this file it
+// is on a cash basis: money counts on the day it came in (paidAt), at the full
+// amount the customer paid, including the provincial shipping fee (the courier
+// bill is an expense of its own). A booking cancelled after payment is listed
+// too, since the sheet doesn't record whether the money was refunded.
+export function taxCashBook(bookings: Booking[], expenses: Expense[], income: Income[], from: string, to: string) {
+  const within = (day: string) => day.slice(0, 7) >= from && day.slice(0, 7) <= to
+  const rows: CashRow[] = []
+  let rental = 0, other = 0, opex = 0, capex = 0, estimated = 0, cancelled = 0
+
+  for (const b of bookings) {
+    if (b.paymentStatus !== 'confirmed') continue
+    const amount = Number(b.totalAmount) || 0
+    const day = bangkokDay(String(b.paidAt || b.createdAt))
+    if (!amount || !within(day)) continue
+    const notes: string[] = [String(b.bookingId)]
+    if (Number(b.deliveryFee) > 0) notes.push(`รวมค่าส่ง ${Number(b.deliveryFee)} บาท`)
+    if (!b.paidAt) { notes.push('ใช้วันที่จองแทนวันรับเงิน'); estimated++ }
+    if (b.bookingStatus === 'cancelled') { notes.push('ยกเลิกหลังชำระเงิน ตรวจสอบการคืนเงิน'); cancelled++ }
+    const camera = CAMERAS.find((c) => c.id === b.cameraId)?.shortName ?? b.cameraId
+    rows.push({ day, item: `ค่าเช่ากล้อง ${camera}`, received: amount, paid: 0, note: notes.join(' / ') })
+    rental += amount
   }
-  // BOM so Excel opens the Thai text as UTF-8
-  return '﻿' + [head, ...rows].map((r) => r.map(esc).join(',')).join('\n')
+  for (const e of income) {
+    if (!within(e.date)) continue
+    rows.push({ day: e.date, item: `รายรับอื่น: ${e.note}`, received: e.amount, paid: 0, note: '' })
+    other += e.amount
+  }
+  for (const e of expenses) {
+    if (!within(e.date)) continue
+    const notes: string[] = []
+    if (isCapital(e)) { notes.push('ทรัพย์สิน (กล้อง)'); capex += e.amount } else opex += e.amount
+    if (e.note) notes.push(e.note)
+    rows.push({ day: e.date, item: EXPENSE_LABEL[e.category], received: 0, paid: e.amount, note: notes.join(' / ') })
+  }
+  rows.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0))
+  return { rows, rental, other, opex, capex, estimated, cancelled }
+}
+
+export function taxCsv(bookings: Booking[], expenses: Expense[], income: Income[], from: string, to: string, label: string): string {
+  const t = taxCashBook(bookings, expenses, income, from, to)
+  const thaiDate = (day: string) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${Number(day.slice(0, 4)) + 543}`
+  const received = t.rental + t.other
+  const paid = t.opex + t.capex
+  return toCsv([
+    ['รายงานเงินสดรับ-จ่าย', label],
+    ['ชื่อผู้ประกอบกิจการ', '', 'เลขประจำตัวประชาชน', ''],
+    ['ชื่อสถานประกอบการ', 'MIWVIE SHOP', 'เลขประจำตัวผู้เสียภาษีอากร', ''],
+    [],
+    ['วัน/เดือน/ปี', 'รายการ', 'รายรับ (บาท)', 'รายจ่าย: ซื้อสินค้า (บาท)', 'รายจ่าย: ค่าใช้จ่ายอื่นๆ (บาท)', 'หมายเหตุ'],
+    ...t.rows.map((r) => [thaiDate(r.day), r.item, r.received || '', '', r.paid || '', r.note]),
+    ['', 'รวม', received, 0, paid, ''],
+    [],
+    ['สรุป'],
+    ['', 'รายรับจากการให้เช่ากล้อง (รวมค่าส่งที่เรียกเก็บ)', t.rental],
+    ['', 'รายรับอื่น', t.other],
+    ['', 'รวมรายรับ', received],
+    ['', 'ค่าใช้จ่ายทั่วไป', t.opex],
+    ['', 'ซื้อกล้อง (ทรัพย์สิน)', t.capex],
+    ['', 'รายรับหักรายจ่ายทั้งหมด', received - paid],
+    [],
+    ['ตรวจสอบก่อนยื่น'],
+    ['', 'รายการที่ใช้วันที่จองแทนวันรับเงิน', t.estimated],
+    ['', 'รายการที่ยกเลิกหลังชำระเงิน', t.cancelled],
+  ])
 }
 
 // ---------- pace: what's earned vs still to come ----------
